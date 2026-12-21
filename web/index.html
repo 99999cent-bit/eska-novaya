@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ESKA Новая</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head><body>
+<header><div class="top" id="top"></div><nav id="sections" aria-label="Подразделы"></nav></header>
+<main id="main"><section id="startup">
+<h1>Запуск ESKA Новая</h1>
+<p>Если этот файл открыт из загрузок, программа не запустится. Распакуйте весь архив и запустите <strong>START-ESKA-NEW.bat</strong> на Windows или <strong>start-android.sh</strong> через Termux на Android. Затем откройте <a href="http://127.0.0.1:8790/">http://127.0.0.1:8790/</a> на том же устройстве.</p>
+</section></main><div id="toast" role="status" hidden></div><section id="paper"></section>
+<dialog id="picker" aria-labelledby="pick-title">
+<div class="bar"><h2 id="pick-title">Добавить из справочника</h2><span class="spacer"></span><button type="button" id="pick-close" aria-label="Закрыть подбор">✕</button></div>
+<p class="muted" id="pick-warehouse"></p>
+<label>Поиск товара <input id="pick-search" placeholder="Название или артикул"></label>
+<p class="muted" id="pick-meta" aria-live="polite"></p>
+<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th><th>Артикул</th><th>Ед.</th><th>Цена</th><th>Остаток</th><th>Резерв</th><th>Доступно</th><th>Количество</th></tr></thead><tbody id="pick-body"></tbody></table></div>
+<div class="bar pick-footer"><button type="button" class="primary" id="pick-ok">Выбрать</button></div></dialog>
+</body></html>

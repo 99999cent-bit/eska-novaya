@@ -1,0 +1,8 @@
+new-data/
+*.sqlite*
+*.db
+*.db-*
+__pycache__/
+*.pyc
+.env*
+draft-verified.png

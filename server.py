@@ -1,0 +1,299 @@
+"""ESKA New: standalone local demonstration. Python standard library only."""
+import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent
+TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
+CHILD={'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
+STATUS={'new','confirmed','assembled','shipped','delivered','returned','cancel'}
+SCHEMA="""
+pragma foreign_keys=on;
+create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0);
+create table if not exists clients(id integer primary key, name text not null, address text not null default '');
+create table if not exists seq(kind text primary key, n integer not null);
+create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
+create table if not exists app_settings(single integer primary key check(single=1), body text not null);
+insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
+"""
+class Bad(ValueError): pass
+def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+def txt(o,k,limit=200):
+ v=o.get(k,'');return v.strip()[:limit] if isinstance(v,str) else ''
+def positive(v,scale=1,limit=10**11,zero=True):
+ try:
+  n=Decimal(str(v).replace(',','.'))*scale
+  if not n.is_finite() or n<0 or n>limit or (not zero and n==0):raise ValueError()
+  rounded=int(n.quantize(1,rounding=ROUND_HALF_UP))
+  if not zero and not rounded:raise ValueError()
+  return rounded
+ except (ValueError,TypeError,InvalidOperation):raise Bad('Укажите допустимое число.')
+def parse_id(v):
+ if isinstance(v,bool) or not str(v).isascii() or not str(v).isdigit() or len(str(v))>10 or int(v)<1:raise Bad('Неверная ссылка.')
+ return int(v)
+def times():
+ return dt.datetime.now().strftime('%Y-%m-%dT%H:%M')
+def valid_date(x,stamp=False):
+ if not x:return '' if not stamp else times()
+ try:return dt.datetime.strptime(x,'%Y-%m-%dT%H:%M').isoformat(timespec='minutes') if stamp else dt.date.fromisoformat(x).isoformat()
+ except ValueError:raise Bad('Проверьте дату.')
+def connect(path):
+ c=sqlite3.connect(path,timeout=8);c.row_factory=sqlite3.Row;c.execute('pragma foreign_keys=on');return c
+def settings(c):
+ return json.loads(c.execute('select body from app_settings where single=1').fetchone()[0])
+def decoded(row):
+ r=dict(row);r.update(json.loads(r.pop('body')));return r
+def get(c,id):
+ r=c.execute('select * from docs where id=?',(id,)).fetchone()
+ if not r:raise Bad('Документ не найден.')
+ return decoded(r)
+def documents(c):
+ return [decoded(r) for r in c.execute('select * from docs order by id desc')]
+def ancestors(c,d):
+ while d.get('parent'):d=get(c,d['parent'])
+ return d
+def descendants(c,id):
+ return [decoded(r) for r in c.execute('with recursive tree(id) as (select ? union all select d.id from docs d join tree on d.parent=tree.id) select docs.* from docs join tree on docs.id=tree.id order by docs.id',(id,))]
+def quantities(items):
+ q={}
+ for a in items:q[a['product']]=q.get(a['product'],0)+a['qty']
+ return q
+def dockind(p):
+ k=txt(p,'kind',20)
+ if k not in TITLES:raise Bad('Этот тип документа ещё не реализован.')
+ return k
+def stock(c):
+ balances={}
+ for x in documents(c):
+  if not x.get('posted') or x['status']=='cancel' or x['kind'] not in {'shipment','receipt','return'}:continue
+  sign=-1 if x['kind']=='shipment' else 1
+  for k,n in quantities(x['items']).items():balances[x['warehouse'],k]=balances.get((x['warehouse'],k),0)+n*sign
+ return balances
+def warehouse_state(rows):
+ byid={d['id']:d for d in rows}
+ done={}
+ def root(d):
+  while d.get('parent') in byid:d=byid[d['parent']]
+  return d['id']
+ def active(d):return d.get('posted') and d['status']!='cancel'
+ for d in rows:
+  if d['kind']=='shipment' and active(d):
+   rid=root(d)
+   for pid,n in quantities(d['items']).items():done[rid,pid]=done.get((rid,pid),0)+n
+ per_order={};all_res={}
+ for d in rows:
+  if d['kind']!='order' or not active(d):continue
+  total={}
+  for item in d['items']:
+   pid=item['product']
+   n=item['qty'] if d.get('reserve') else item.get('reserve_qty',0)
+   total[pid]=total.get(pid,0)+n
+  for pid,n in total.items():
+   left=max(0,n-done.get((d['id'],pid),0))
+   if left:
+    per_order[d['id'],pid]=left
+    key=(d['warehouse'],pid)
+    all_res[key]=all_res.get(key,0)+left
+ return all_res,per_order
+def balances_for(c,wh,own=None):
+ physical=stock(c);reserved,orders=warehouse_state(documents(c))
+ return [dict(row)|{'on_hand':physical.get((wh,row['id']),0),
+                    'reserved':reserved.get((wh,row['id']),0),
+                    'own_reserved':orders.get((own,row['id']),0),
+                    'available':physical.get((wh,row['id']),0)-reserved.get((wh,row['id']),0)}
+         for row in c.execute('select * from catalog order by name,id')]
+def linked(c,d):
+ return descendants(c,ancestors(c,d)['id'])
+def pay_for(c,d):
+ return sum(x['total'] for x in descendants(c,d['id']) if x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+def ship_for(c,d):
+ return sum(x['total'] for x in descendants(c,d['id']) if x['kind']=='shipment' and x['posted'] and x['status']!='cancel')
+def present(c,d,full=False,reserve_totals=None):
+ if reserve_totals is None and d['kind']=='order':
+  _,by_order=warehouse_state(documents(c))
+  reserve_totals={d['id']:sum(n for (order,_),n in by_order.items() if order==d['id'])}
+ r={**d,'paid':pay_for(c,d),'shipped':ship_for(c,d),'reserved_qty':(reserve_totals or {}).get(d['id'],0)}
+ if full:r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
+ return r
+def make(c,p):
+ kind=dockind(p); old=get(c,parse_id(p['id'])) if p.get('id') else None
+ if old and (old['kind']!=kind or positive(p.get('rev',0))!=old['rev']):raise Bad('Документ изменился. Откройте его заново.')
+ has_child=old and c.execute('select 1 from docs where parent=? limit 1',(old['id'],)).fetchone()
+ if has_child and kind!='order':raise Bad('Есть дочерние документы. Редактирование основания пока отключено.')
+ parent=old['parent'] if old else parse_id(p['parent']) if p.get('parent') else None
+ basis=get(c,parent) if parent else None
+ if parent and (kind not in CHILD.get(basis['kind'],set()) or basis['status']=='cancel'):raise Bad('Нельзя создать этот документ из выбранного основания.')
+ h=settings(c)
+ org=txt(p,'organization') or h['organization']; wh=txt(p,'warehouse') or h['warehouse']
+ if kind!='receipt' and not p.get('client'):raise Bad('Выберите контрагента.')
+ client=None if kind=='receipt' else parse_id(p['client'])
+ if client and not c.execute('select 1 from clients where id=?',(client,)).fetchone():raise Bad('Выберите контрагента.')
+ if basis and (client,org,wh)!=(basis['client'],basis['organization'],basis['warehouse']):raise Bad('Стороны и склад должны совпадать с документом-основанием.')
+ date=valid_date(txt(p,'date'),True); due=valid_date(txt(p,'due'))
+ status=txt(p,'status') or 'new'
+ if status not in STATUS:raise Bad('Неизвестный статус.')
+ posted=p.get('posted') is True
+ if kind=='shipment' and basis and not basis['posted']:raise Bad('Сначала проведите основание.')
+ if kind=='return' and (not basis or not basis['posted']):raise Bad('Создайте возврат из проведённой отгрузки.')
+ if kind=='payment' and not basis:raise Bad('Создайте оплату из заказа, счёта или отгрузки.')
+ lines=[]; total=0
+ if kind=='payment':
+  total=positive(p.get('amount',''),100,zero=False)
+  existing=sum(x['total'] for x in descendants(c,basis['id']) if x['id']!=(old or {}).get('id') and x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+  root=ancestors(c,basis)
+  root_paid=sum(x['total'] for x in descendants(c,root['id']) if x['id']!=(old or {}).get('id') and x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+  if posted and status!='cancel' and (total+existing>basis['total'] or total+root_paid>root['total']):raise Bad('Сумма превышает остаток по основанию. Учёт аванса ещё не реализован.')
+ else:
+  items=p.get('items')
+  if not isinstance(items,list) or not 1<=len(items)<=500:raise Bad('Добавьте от 1 до 500 товарных позиций.')
+  for a in items:
+   if not isinstance(a,dict):raise Bad('Некорректная позиция.')
+   pid=parse_id(a.get('product','')); pr=c.execute('select * from catalog where id=?',(pid,)).fetchone()
+   if not pr:raise Bad('Позиция не найдена в каталоге.')
+   qty=positive(a.get('qty',''),1000,zero=False); price=positive(a.get('price',''),100); disc=positive(a.get('discount',0),100,10000)
+   line=int((Decimal(qty*price*(10000-disc))/10000000).quantize(1,rounding=ROUND_HALF_UP));total+=line
+   rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
+   lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
+  if basis and kind in {'shipment','return'} and posted and status!='cancel':
+   chain=ancestors(c,basis) if kind=='shipment' else basis; limit=quantities(chain['items']); already={}
+   for x in descendants(c,chain['id']):
+    if x['kind']==kind and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
+     for pid,at in quantities(x['items']).items():already[pid]=already.get(pid,0)+at
+   if any(q+already.get(pid,0)>limit.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает доступное по основанию.')
+   if kind=='shipment' and basis['kind']=='invoice':
+    cap=quantities(basis['items']); already_invoice={}
+    for x in descendants(c,basis['id']):
+     if x['kind']=='shipment' and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
+      for pid,q in quantities(x['items']).items():already_invoice[pid]=already_invoice.get(pid,0)+q
+    if any(q+already_invoice.get(pid,0)>cap.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает остаток по счёту.')
+ if has_child:
+  def contract_signature(ls):return [tuple(x[k] for k in ('product','qty','price','discount')) for x in ls]
+  if (client,org,wh,status,posted,contract_signature(lines))!=(old['client'],old['organization'],old['warehouse'],old['status'],old['posted'],contract_signature(old['items'])):
+   raise Bad('У заказа уже есть связанные документы. Можно менять резерв, даты, адрес и комментарий, но не стороны, склад, статус или позиции.')
+  lines=[dict(before,reserve_qty=after['reserve_qty']) for before,after in zip(old['items'],lines)]
+ if kind=='shipment' and posted and status!='cancel' and h.get('protect_reserve'):
+  reserved,owned=warehouse_state(documents(c));physical=stock(c)
+  rid=ancestors(c,basis)['id'] if basis else None
+  previous=quantities(old['items']) if old and old['posted'] and old['status']!='cancel' else {}
+  for pid,n in quantities(lines).items():
+   held=reserved.get((wh,pid),0)-owned.get((rid,pid),0)
+   if held>0 and n>physical.get((wh,pid),0)-held+(previous.get(pid,0) if old and old['warehouse']==wh else 0):
+    raise Bad('Часть товара зарезервирована для другого заказа. Уменьшите количество или проверьте резерв.')
+ if old: num=old['num']
+ else:
+  c.execute('insert into seq values(?,1) on conflict(kind) do update set n=n+1',(kind,))
+  num=c.execute('select n from seq where kind=?',(kind,)).fetchone()[0]
+ body=dump(dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines))
+ if old:
+  c.execute('update docs set client=?,organization=?,warehouse=?,body=?,total=?,rev=rev+1 where id=?',(client,org,wh,body,total,old['id']));id=old['id']
+ else:
+  id=c.execute('insert into docs(kind,num,parent,client,organization,warehouse,body,total) values(?,?,?,?,?,?,?,?)',(kind,num,parent,client,org,wh,body,total)).lastrowid
+ if (old or posted) and kind in {'shipment','receipt','return'} and not h['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Не хватает товара на складе. Документ не сохранён.')
+ return present(c,get(c,id),True)
+def workbook(rows):
+ from xml.sax.saxutils import escape
+ def col(n):
+  out=''
+  while n:n,r=divmod(n-1,26);out=chr(65+r)+out
+  return out
+ def cell(r,c,v):
+  a=f'{col(c)}{r}'
+  return f'<c r="{a}"><v>{v}</v></c>' if isinstance(v,(int,float)) else f'<c r="{a}" t="inlineStr"><is><t xml:space="preserve">{escape(str(v))}</t></is></c>'
+ def xmlhead(x):return '<?xml version="1.0" encoding="UTF-8"?>'+x
+ ml='http://schemas.openxmlformats.org/spreadsheetml/2006/main'; rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships'; pkg='http://schemas.openxmlformats.org/package/2006'
+ data=''.join(f'<row r="{n}">'+''.join(cell(n,j,x) for j,x in enumerate(row,1))+'</row>' for n,row in enumerate(rows,1))
+ parts={'[Content_Types].xml':f'<Types xmlns="{pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+ '_rels/.rels':f'<Relationships xmlns="{pkg}/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+ 'xl/workbook.xml':f'<workbook xmlns="{ml}" xmlns:r="{rel}"><sheets><sheet name="Документ" sheetId="1" r:id="rId1"/></sheets></workbook>',
+ 'xl/_rels/workbook.xml.rels':f'<Relationships xmlns="{pkg}/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+ 'xl/worksheets/sheet1.xml':f'<worksheet xmlns="{ml}"><cols><col min="1" max="1" width="38" customWidth="1"/><col min="2" max="7" width="18" customWidth="1"/></cols><sheetData>{data}</sheetData><pageSetup orientation="portrait" paperSize="9"/></worksheet>'}
+ b=io.BytesIO()
+ with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
+  for f,x in parts.items():z.writestr(f,xmlhead(x))
+ return b.getvalue()
+def export_rows(c,d):
+ client=c.execute('select name from clients where id=?',(d['client'],)).fetchone()
+ r=[[TITLES[d['kind']],f"{d['num']:05}",d['date'].replace('T',' ')],['Организация',d['organization']],['Контрагент',client[0] if client else ''],['Склад',d['warehouse']],['Адрес доставки',d['address']],['Комментарий',d['comment']],[],['Наименование','Артикул','Ед.','Количество','Цена, ₽','Скидка, %','Сумма, ₽']]
+ r.extend([[x['name'],x['sku'],x['unit'],x['qty']/1000,x['price']/100,x['discount']/100,x['total']/100] for x in d['items']])
+ r.extend([[],['Итого',d['total']/100]])
+ return r
+def main():
+ ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
+ a.db=a.db.expanduser().resolve()
+ if a.db.exists():
+  with contextlib.closing(connect(a.db)) as c:
+   names={r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+   if names and not {'docs','catalog','clients','seq','app_settings'}.issubset(names):raise SystemExit('Отказ: выбран файл другой программы. Укажите новую базу.')
+ a.db.parent.mkdir(exist_ok=True,parents=True)
+ with contextlib.closing(connect(a.db)) as c:c.executescript(SCHEMA)
+ class H(BaseHTTPRequestHandler):
+  def send(self,b,typ,code=200,extra=None):
+   self.send_response(code);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cross-Origin-Resource-Policy','same-origin')
+   self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+   if extra:
+    for k,v in extra.items():self.send_header(k,v)
+   self.end_headers();self.wfile.write(b)
+  def result(self,x,code=200):self.send(dump(x).encode(),'application/json; charset=utf-8',code)
+  def allowed(self):
+   host=self.headers.get('Host','');accepted={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
+   return host in accepted and self.headers.get('Origin',f'http://{host}')==f'http://{host}'
+  def go(self,post=False):
+   if not self.allowed():return self.result({'error':'Локальный доступ.'},403)
+   path=up.urlparse(self.path).path
+   if not post and path in ('/','/app.js','/app.css'):
+    f={'/':'index.html','/app.js':'app.js','/app.css':'app.css'}[path]
+    return self.send((ROOT/'web'/f).read_bytes(),{'/':'text/html','/app.js':'text/javascript','/app.css':'text/css'}[path]+'; charset=utf-8')
+   try:
+    with contextlib.closing(connect(a.db)) as c:
+     if post:
+      if self.headers.get_content_type()!='application/json':return self.result({'error':'Ожидается JSON.'},415)
+      n=int(self.headers.get('Content-Length',0))
+      if not 0<n<=1000000:return self.result({'error':'Слишком большой запрос.'},413)
+      p=json.loads(self.rfile.read(n)); 
+      if not isinstance(p,dict):raise Bad('Некорректный запрос.')
+      with c:
+       c.execute('begin immediate')
+       if path=='/api/docs': r=make(c,p)
+       elif path=='/api/catalog':
+        name=txt(p,'name')
+        if not name:raise Bad('Укажите название.')
+        r={'id':c.execute('insert into catalog(name,sku,unit,price) values(?,?,?,?)',(name,txt(p,'sku',70),txt(p,'unit',20) or 'шт',positive(p.get('price',0),100))).lastrowid}
+       elif path=='/api/clients':
+        name=txt(p,'name')
+        if not name:raise Bad('Укажите название.')
+        r={'id':c.execute('insert into clients(name,address) values(?,?)',(name,txt(p,'address',450))).lastrowid}
+       elif path=='/api/settings':
+        r={'organization':txt(p,'organization'),'warehouse':txt(p,'warehouse'),'allow_negative':p.get('allow_negative') is True,'protect_reserve':p.get('protect_reserve') is True,'line_reserve':p.get('line_reserve') is True}
+        if not r['organization'] or not r['warehouse']:raise Bad('Укажите организацию и склад.')
+        if not r['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Сначала исправьте отрицательные остатки.')
+        c.execute('update app_settings set body=? where single=1',(dump(r),))
+       else:return self.result({'error':'Не найдено.'},404)
+      return self.result(r)
+     if path=='/api/data':
+      c.execute('begin');h=settings(c);rows=documents(c);_,by_order=warehouse_state(rows);totals={}
+      for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
+      return self.result(dict(settings=h,catalog=balances_for(c,h['warehouse']),clients=[dict(x) for x in c.execute('select * from clients order by name')],docs=[present(c,x,reserve_totals=totals) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+     if path=='/api/picking':
+      c.execute('begin')
+      q=up.parse_qs(up.urlparse(self.path).query)
+      wh=q.get('warehouse',[''])[0].strip()[:200] or settings(c)['warehouse']
+      own=q.get('own',[''])[0]
+      if own:
+       ref=get(c,parse_id(own));root=ancestors(c,ref)
+       own=root['id'] if root['kind']=='order' and root['warehouse']==wh else None
+      return self.result(dict(warehouse=wh,rows=balances_for(c,wh,own)))
+     if path.startswith('/api/docs/'):
+      c.execute('begin')
+      parts=path.split('/'); d=get(c,parse_id(parts[3]))
+      if len(parts)==4:return self.result(present(c,d,True))
+      if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
+     return self.result({'error':'Не найдено.'},404)
+   except (ValueError,UnicodeError,sqlite3.IntegrityError) as e:
+    self.result({'error':str(e) if isinstance(e,Bad) else 'Не удалось сохранить или прочитать данные.'},400)
+  def do_GET(self):self.go()
+  def do_POST(self):self.go(True)
+  def log_message(self,*a):pass
+ s=ThreadingHTTPServer(('127.0.0.1',a.port),H);url=f'http://127.0.0.1:{s.server_port}/';print('ESKA-NEXT',url,flush=True)
+ if not a.no_browser:webbrowser.open(url)
+ s.serve_forever()
+if __name__=='__main__':main()
