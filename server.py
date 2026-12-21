@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
+from shipment_print import SHIPMENT_FIELDS, waybill_workbook, specification_workbook
 ROOT=Path(__file__).resolve().parent
 TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
 CHILD={'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
@@ -60,6 +61,13 @@ def invoice_snapshot(c,d,consignee=None):
   source=get(c,d['parent'])
   basis=f'{TITLES[source["kind"]]} № {source["num"]:05} от '+'.'.join(reversed(source['date'][:10].split('-')))
  return dict(org=org,payer=payer,consignee=dest,basis=basis)
+def shipment_snapshot(c,d):
+ data=invoice_snapshot(c,d)
+ if d.get('parent'):
+  source=get(c,d['parent'])
+  if source['kind']=='invoice' and source.get('invoice_snapshot'):
+   data={**source['invoice_snapshot'],'basis':data['basis']}
+ return data
 def times():
  return dt.datetime.now().strftime('%Y-%m-%dT%H:%M')
 def valid_date(x,stamp=False):
@@ -183,6 +191,11 @@ def make(c,p):
    line=int((Decimal(qty*price*(10000-disc))/10000000).quantize(1,rounding=ROUND_HALF_UP));total+=line
    rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
    lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
+   if kind=='shipment':
+    z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
+    for key in ('per_package','packages','gross_mass'):
+     z[key]=None if a.get(key) in (None,'') else positive(a[key],1000)
+
   if basis and kind in {'shipment','return'} and posted and status!='cancel':
    chain=ancestors(c,basis) if kind=='shipment' else basis; limit=quantities(chain['items']); already={}
    for x in descendants(c,chain['id']):
@@ -219,6 +232,12 @@ def make(c,p):
   previous=old.get('invoice_snapshot') if old and (org,client,consignee)==(old['organization'],old['client'],old.get('consignee')) else None
   body['consignee']=consignee
   body['invoice_snapshot']=previous or invoice_snapshot(c,dict(organization=org,client=client,parent=parent),consignee)
+ if kind=='shipment':
+  raw=p.get('shipping',old.get('shipping',{}) if old else {})
+  if not isinstance(raw,dict):raise Bad('Некорректные поля накладной.')
+  body['shipping']={key:txt(raw,key,450) for key,_ in SHIPMENT_FIELDS}
+  same=old and (org,client)==(old['organization'],old['client'])
+  body['shipment_snapshot']=(old.get('shipment_snapshot') if same else None) or shipment_snapshot(c,dict(organization=org,client=client,parent=parent))
  body=dump(body)
  if old:
   c.execute('update docs set client=?,organization=?,warehouse=?,body=?,total=?,rev=rev+1 where id=?',(client,org,wh,body,total,old['id']));id=old['id']
@@ -269,6 +288,13 @@ def order_export(c,d):
 def invoice_export(c,d):
  if d['kind']!='invoice':raise Bad('Этот бланк предназначен для счёта покупателю.')
  return invoice_workbook(d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee')),workbook)
+def specification_export(c,d):
+ if d['kind'] not in ('order','invoice'):raise Bad('Спецификация доступна для заказа или счёта.')
+ return specification_workbook(d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee')),workbook)
+def waybill_export(c,d):
+ if d['kind']!='shipment':raise Bad('ТОРГ-12 формируется из отгрузки.')
+ if not d['posted'] or d['status']=='cancel':raise Bad('Проведите отгрузку перед выгрузкой ТОРГ-12.')
+ return waybill_workbook(d,d.get('shipment_snapshot') or shipment_snapshot(c,d),workbook)
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -284,7 +310,8 @@ def main():
    self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
    if extra:
     for k,v in extra.items():self.send_header(k,v)
-   self.end_headers();self.wfile.write(b)
+   try:self.end_headers();self.wfile.write(b)
+   except (BrokenPipeError,ConnectionResetError):pass
   def result(self,x,code=200):self.send(dump(x).encode(),'application/json; charset=utf-8',code)
   def allowed(self):
    host=self.headers.get('Host','');accepted={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
@@ -358,6 +385,9 @@ def main():
        return self.send(order_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="order-form-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='invoice-xlsx':
        return self.send(invoice_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="invoice-form-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4] in ('spec-xlsx','waybill-xlsx'):
+       key=parts[4]; report=waybill_export if key=='waybill-xlsx' else specification_export
+       return self.send(report(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{key}-{d["num"]:05}.xlsx"'})
      return self.result({'error':'Не найдено.'},404)
    except (ValueError,UnicodeError,sqlite3.IntegrityError) as e:
     self.result({'error':str(e) if isinstance(e,Bad) else 'Не удалось сохранить или прочитать данные.'},400)

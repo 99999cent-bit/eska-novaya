@@ -89,13 +89,13 @@ def order_workbook(d, client, base_workbook):
     widths=(6,3.3,25,4.5,7.7,5.5,11,9,10,14)
     return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
 
-def styled_workbook(rows,merged,widths,hdr,title,base_workbook):
+def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J"):
     cols=''.join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i,w in enumerate(widths,1))
     sh=('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
         f'<cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData><mergeCells count="{len(merged)}">{"".join(merged)}</mergeCells>'
         '<pageMargins left="0.30" right="0.30" top="0.40" bottom="0.40" header="0.12" footer="0.12"/>'
-        '<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/></worksheet>')
+        f'<pageSetup paperSize="9" orientation="{ "landscape" if landscape else "portrait" }" fitToWidth="1" fitToHeight="0"/></worksheet>')
     style_rel='<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
     override='<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
     output=BytesIO()
@@ -108,7 +108,7 @@ def styled_workbook(rows,merged,widths,hdr,title,base_workbook):
                 if member=='[Content_Types].xml':body=body.replace('</Types>',override+'</Types>')
                 if member=='xl/workbook.xml':
                     body=body.replace('name="Документ"',f'name="{title}"')
-                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:$J${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${hdr}</definedName></definedNames>"""
+                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:${last}${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${hdr}</definedName></definedNames>"""
                     body=body.replace('</workbook>',names+'</workbook>')
             out.writestr(member,body)
         out.writestr('xl/styles.xml',_styles())

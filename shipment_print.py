@@ -1,0 +1,86 @@
+"""Shipment waybill and commercial specifications. Plain, editable XLSX."""
+from decimal import Decimal
+import math
+from order_print import sheet_builder, styled_workbook, amount_in_words
+from invoice_print import describe
+
+SHIPMENT_FIELDS=(
+ ('division','Подразделение'),('carrier_notes','Транспортная накладная (номер и дата)'),
+ ('basis_override','Основание для печати (договор, заказ или счёт)'),
+ ('shipper_override','Грузоотправитель (если отличается от продавца)'),
+ ('buyer_receiver_override','Грузополучатель (если отличается от указанного в счёте)'),
+ ('seller_okpo','ОКПО поставщика'),('payer_okpo','ОКПО плательщика'),('receiver_okpo','ОКПО грузополучателя'),
+ ('released_by','Отпуск груза произвёл'),('accepted_by','Груз принял'),('received_by','Груз получил'),
+ ('authority','Доверенность (номер, дата, кем выдана)'),('attachments','Приложения к накладной')
+)
+LINE_META=(('okei','ОКЕИ'),('package','Упаковка'),('per_package','Кол-во в месте'),('packages','Мест'),('gross_mass','Брутто, кг'))
+UNIT_CODES={'шт':'796','кг':'166','уп':'778','м':'006','л':'112','компл':'839'}
+def dt(d):return '.'.join(reversed(d['date'][:10].split('-')))
+def dec(k,s=100):return Decimal(k)/s
+
+def specification_workbook(d,parties,base):
+ rows,merges,row=sheet_builder()
+ row(28,[('A',f'СПЕЦИФИКАЦИЯ к документу № {d["num"]:05} от {dt(d)}',2,'J')])
+ row(24,[('A','Поставщик: '+describe(dict(parties['org'],name=d['organization'])),1,'J')])
+ row(31,[('A','Покупатель: '+describe(parties['payer']),0,'J')])
+ row(11)
+ hdr=len(rows)+1
+ row(23,[('A','№',3,None),('B','Наименование',3,'E'),('F','Артикул',3,None),('G','Цена',3,None),('H','Количество',3,None),('I','Ед. изм.',3,None),('J','Сумма',3,None)])
+ for i,x in enumerate(d['items'],1):
+  name=x['name']+(f' (скидка {dec(x["discount"]):g}%)' if x.get('discount') else '')
+  row(min(115,max(23,14*math.ceil(len(name)/53))),[('A',i,4,None),('B',name,5,'E'),('F',x.get('sku',''),5,None),('G',dec(x['price']),6,None),
+       ('H',dec(x['qty'],1000),7,None),('I',x['unit'],4,None),('J',dec(x['total']),6,None)])
+ row(23,[('A','Итого:',9,'I'),('J',dec(d['total']),8,None)])
+ row(24,[('A','Итого прописью: '+amount_in_words(d['total']),1,'J')])
+ row(23,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
+ return styled_workbook(rows,merges,(5,7,23,9,10,13,11,11,9,14),hdr,'Спецификация',base)
+
+def waybill_workbook(d,p,base):
+ rows,merges,row=sheet_builder(); meta=d.get('shipping',{})
+ org=dict(p['org'],name=d['organization']); payer=p['payer'];con=p['consignee']
+ no_vat=org.get('invoice_vat_status')=='without'
+ def block(name,val,code=''):
+  row(min(105,max(23,13*math.ceil(len(val)/105)+8)),[('A',name,1,'C'),('D',val,0,'M'),('N',code,0,'O')])
+ def parties_text(o):
+  v=describe(o)
+  for key, name in [('bank_account','р/с'),('bank_name','банк'),('bank_bik','БИК')]:
+   if o.get(key):v+=', '+name+' '+o[key]
+  return v
+ def maybe_okpo(key):return 'ОКПО '+meta[key] if meta.get(key) else ''
+ row(18,[('L','Форма ТОРГ-12',0,'O')])
+ row(18,[('L','ОКУД 0330212',1,'O')])
+ block('Грузоотправитель',meta.get('shipper_override') or parties_text(org),maybe_okpo('seller_okpo') if not meta.get('shipper_override') else '')
+ if meta.get('division'):block('Подразделение',meta['division'])
+ block('Грузополучатель',meta.get('buyer_receiver_override') or parties_text(con),maybe_okpo('receiver_okpo'))
+ block('Поставщик',parties_text(org),maybe_okpo('seller_okpo'))
+ block('Плательщик',parties_text(payer),maybe_okpo('payer_okpo'))
+ if d.get('address'):block('Адрес доставки',d['address'])
+ block('Основание',meta.get('basis_override') or p.get('basis') or 'не указано')
+ block('Транспортная накладная',meta.get('carrier_notes',''))
+ row(30,[('A','ТОВАРНАЯ НАКЛАДНАЯ',2,'H'),('I',f'№ {d["num"]:05} от {dt(d)}',1,'O')])
+ if not no_vat:row(18,[('A','Режим НДС не указан: поля налога не заполнены. Проверьте накладную перед использованием.',1,'O')])
+ hdr=len(rows)+1
+ headings=('№','Наименование товара','Код','Ед.','ОКЕИ','Упаковка','В месте','Мест','Брутто, кг','Кол-во (нетто)','Цена, руб.','Без НДС, руб.','Ставка НДС','НДС, руб.','Всего, руб.')
+ cols='ABCDEFGHIJKLMNO'
+ row(29,[(col,title,3,None) for col,title in zip(cols,headings)])
+ row(17,[(col,i,3,None) for i,col in enumerate(cols,1)])
+ for i,x in enumerate(d['items'],1):
+  mq=lambda k:dec(x[k],1000) if x.get(k) is not None else None
+  name=x['name']+(f' (скидка {dec(x["discount"]):g}%)' if x.get('discount') else '')
+  v=[i,name,x.get('sku',''),x['unit'],x.get('okei') or UNIT_CODES.get(x['unit'].strip('. ').casefold(),''),x.get('package',''),mq('per_package'),mq('packages'),
+     mq('gross_mass'),dec(x['qty'],1000),dec(x['price']),dec(x['total']) if no_vat else None,'Без НДС' if no_vat else '',0 if no_vat else None,dec(x['total'])]
+  styles=[4,5,5,4,4,4,7,7,7,7,6,6,4,6,6]
+  row(min(105,max(22,14*math.ceil(len(name)/46))),[(col,y,st,None) for col,y,st in zip(cols,v,styles)])
+ def summed(key):
+  return dec(sum(x[key] for x in d['items']),1000) if d['items'] and all(x.get(key) is not None for x in d['items']) else None
+ row(23,[('A','Всего по накладной:',9,'G'),('H',summed('packages'),7,None),('I',summed('gross_mass'),7,None),('J',summed('qty') if len({x['unit'] for x in d['items']})==1 else None,7,None),('K','—',4,None),('L',dec(d['total']) if no_vat else None,8,None),('M','—',4,None),('N',0 if no_vat else None,8,None),('O',dec(d['total']),8,None)])
+ block('Приложения',meta.get('attachments',''))
+ row(23,[('A',f'Количество строк: {len(d["items"])}. Всего отпущено на сумму: '+amount_in_words(d['total']),1,'O')])
+ row(10)
+ block('Доверенность',meta.get('authority',''))
+ for left,right in [
+  ('Отпуск груза разрешил: '+(org.get('director') or '___________________'),'Груз принял: '+(meta.get('accepted_by') or '___________________')),
+  ('Главный бухгалтер: '+(org.get('accountant') or '___________________'),'Груз получил: '+(meta.get('received_by') or '___________________')),
+  ('Отпуск груза произвёл: '+(meta.get('released_by') or '___________________'),'Подпись и дата: ___________________')]:
+  row(25,[('A',left,0,'H'),('I',right,0,'O')])
+ return styled_workbook(rows,merges,(5,36,13,7,8,12,8,8,10,12,13,13,11,12,14),hdr,'ТОРГ-12',base,landscape=True,last='O')

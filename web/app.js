@@ -12,6 +12,8 @@ const groups={
  'Деньги':[['payment','Платежи']], 'Моя компания':[['settings','Настройки компании']]
 };
 const companyReq=[['inn','ИНН',12],['kpp','КПП',9],['legal_address','Юридический адрес'],['bank_name','Банк'],['bank_bik','БИК',9],['bank_corr','Корреспондентский счёт',20],['bank_account','Расчётный счёт',20],['director','Руководитель'],['accountant','Главный бухгалтер']];
+const shipmentFields=[['division','Подразделение'],['carrier_notes','Транспортная накладная (номер и дата)'],['basis_override','Основание для печати'],['shipper_override','Грузоотправитель (если отличается)'],['buyer_receiver_override','Грузополучатель (если отличается)'],['seller_okpo','ОКПО поставщика'],['payer_okpo','ОКПО плательщика'],['receiver_okpo','ОКПО грузополучателя'],['released_by','Отпуск груза произвёл'],['accepted_by','Груз принял'],['received_by','Груз получил'],['authority','Доверенность'],['attachments','Приложения']];
+const shipmentLineFields=[['okei','ОКЕИ'],['package','Упаковка'],['per_package','Кол-во в месте'],['packages','Мест'],['gross_mass','Брутто, кг']];
 const reqFields=(fields,values,prefix='')=>fields.map(([id,text,max])=>'<label>'+text+' <input name="'+prefix+id+'" '+(max?'inputmode="numeric" maxlength="'+max+'"':'')+' value="'+esc(values?.[id]||'')+'"></label>').join('');
 const paths={company:'M3 19V7h18v12z M8 7V4h8v3 M3 11h18',purchases:'M3 6h2l2 10h12l2-7H6 M8 20h1m8 0h1',sales:'M5 8h14l2 13H3Z M9 9V5a3 3 0 0 1 6 0v4',goods:'M3 5h18v14H3z M9 5v5h6V5 M6 16h6',people:'M7 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6 M2 20v-3a5 5 0 0 1 10 0v3 M17 9a3 3 0 1 0 0-6 M14 13a5 5 0 0 1 8 4v3',stock:'M3 8l9-5 9 5v13H3z M7 21V12h10v9 M7 16h10',payment:'M2 5h20v14H2z M2 9h20 M5 15h5'};
 const heads=[['Моя компания','company'],['Закупки','purchases'],['Продажи','sales'],['Товары','goods'],['CRM','people'],['Склад','stock'],['Деньги','payment'],['Розница','sales'],['Онлайн-торговля','goods'],['Производство','stock']];
@@ -58,7 +60,7 @@ function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
    comment:p?.comment||'',address:p?.address||'',date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
    amount:kind==='payment'&&p?(Math.max(0,p.total-p.paid)/100).toFixed(2):''};
 }
-function fromSaved(d){return {...d,client:d.client||'',amount:d.kind==='payment'?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000)}))};}
+function fromSaved(d){return {...d,client:d.client||'',amount:d.kind==='payment'?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
 async function openDoc(id){
  if(!guard())return;
  const rec=await api('/api/docs/'+Number(id));
@@ -141,13 +143,25 @@ function linked(){
  const x=draft.links||[];
  return x.length<2?'<p class="empty">Связанных документов пока нет.</p>':'<div class="scroll"><table class="linked"><thead><tr><th>Документ</th><th>Номер</th><th>Дата</th><th class="money">Сумма</th></tr></thead><tbody>'+x.map(d=>'<tr><td>'+esc(db.titles[d.kind])+'</td><td>'+(d.id===draft.id?'<b>'+pad(d.num)+' · текущий</b>':btn('open',pad(d.num),'plain','data-id="'+d.id+'"'))+'</td><td>'+date(d.date)+'</td><td class="money">'+money(d.total)+'</td></tr>').join('')+'</tbody></table></div>';
 }
+function shipmentDetails(d){
+ const box=d.shipping||{}, line=d.items||[];
+ return '<details class="formbox"><summary>Реквизиты для ТОРГ-12</summary><p class="muted">Укажите только известные значения. Остальные поля остаются пустыми.</p><div class="fields">'+
+ shipmentFields.map(([key,title])=>label(title,'<input data-ship="'+key+'" value="'+esc(box[key]||'')+'">')).join('')+
+ '</div><div class="scroll"><table class="journal"><thead><tr><th>Товар</th>'+shipmentLineFields.map(([,title])=>'<th>'+title+'</th>').join('')+'</tr></thead><tbody>'+
+ line.map((x,j)=>'<tr data-line="'+j+'"><td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.name||'Позиция '+(j+1))+'</td>'+shipmentLineFields.map(([key,title])=>{
+   const tail=['okei','package'].includes(key)?'':' type="number" step="0.001" min="0"';
+   return '<td><input data-p="'+key+'" aria-label="'+title+' позиции '+(j+1)+'" value="'+esc(x[key]??'')+'"'+tail+'></td>';
+ }).join('')+'</tr>').join('')+'</tbody></table></div></details>';
+}
 function doc(){
  const d=draft,k=d.kind,title=db.titles[k], can=(db.child[k]||[]);
  document.title=title+' · ESKA Новая';
  const children=can.map(t=>btn('child',esc(db.titles[t]),'','data-kind="'+t+'" '+(!d.id||d.status==='cancel'?'disabled':''))).join('');
  const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download>Заказ · Excel</a>':'';
  const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download>Счёт на оплату · Excel</a>':'';
- const printMenu=orderPrint+invoicePrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const specPrint=['order','invoice'].includes(k)?'<a class="btn" href="/api/docs/'+d.id+'/spec-xlsx" download data-saved-export>Спецификация · Excel</a>':'';
+ const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a>':'';
+ const printMenu=orderPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -160,7 +174,7 @@ function doc(){
  (k==='order'?label('План. дата отгрузки',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',k==='receipt')+'</div>'+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
- (k==='invoice'?invoiceReqStatus(d):'')+
+ (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',k==='payment'?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+'</div>'+
  (detail==='items'?lines():linked())+
@@ -194,6 +208,7 @@ function render(){
 }
 function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
+ if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
  if(key){
   const previousClientAddress=key==='client'?db.clients.find(x=>x.id===Number(draft.client))?.address:'';
@@ -216,6 +231,7 @@ function onInput(e){
 main.addEventListener('input',onInput);
 main.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='quick-search'){query=e.target.value.trim();render();}});
 document.addEventListener('click',async e=>{
+ if(e.target.closest('[data-saved-export]')&&dirty()){e.preventDefault();notice('Сначала сохрани изменения.');return;}
  const b=e.target.closest('button[data-act]');if(!b||pending||!db)return;
  const a=b.dataset.act;
  try{
