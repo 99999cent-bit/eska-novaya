@@ -39,8 +39,7 @@ def _styles():
             f'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11">{entries}</cellXfs>'
             '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
 
-def order_workbook(d, client, base_workbook):
-    """Build the order form from the same saved numbers as the journal."""
+def sheet_builder():
     rows=[];merged=[]
     def clean(x):return escape(re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(x)))
     def row(height,cells=()):
@@ -58,6 +57,11 @@ def order_workbook(d, client, base_workbook):
                 merged.append(f'<mergeCell ref="{ref}:{end}{n}"/>')
                 for code in range(ord(start)+1,ord(end)+1):rs.append(f'<c r="{chr(code)}{n}" s="{style}"/>')
         rows.append(f'<row r="{n}" ht="{height}" customHeight="1">'+''.join(rs)+'</row>')
+    return rows,merged,row
+
+def order_workbook(d, client, base_workbook):
+    """Build the order form from the same saved numbers as the journal."""
+    rows,merged,row=sheet_builder()
     row(22,[('A',d['organization'],1,'J')])
     row(12)
     date='.'.join(reversed(d['date'][:10].split('-')))
@@ -83,6 +87,9 @@ def order_workbook(d, client, base_workbook):
     if has_discount:row(18,[('A','Итог включает скидки, указанные в строках.',10,'J')])
     if d.get('comment'):row(min(105,max(26,math.ceil(len(d['comment'])/115)*15)),[('A','Комментарий: '+d['comment'],10,'J')])
     widths=(6,3.3,25,4.5,7.7,5.5,11,9,10,14)
+    return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
+
+def styled_workbook(rows,merged,widths,hdr,title,base_workbook):
     cols=''.join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i,w in enumerate(widths,1))
     sh=('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
@@ -100,8 +107,8 @@ def order_workbook(d, client, base_workbook):
                 if member=='xl/_rels/workbook.xml.rels':body=body.replace('</Relationships>',style_rel+'</Relationships>')
                 if member=='[Content_Types].xml':body=body.replace('</Types>',override+'</Types>')
                 if member=='xl/workbook.xml':
-                    body=body.replace('name="Документ"','name="Заказ"')
-                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'Заказ'!$A$1:$J${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'Заказ'!${hdr}:${hdr}</definedName></definedNames>"""
+                    body=body.replace('name="Документ"',f'name="{title}"')
+                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:$J${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${hdr}</definedName></definedNames>"""
                     body=body.replace('</workbook>',names+'</workbook>')
             out.writestr(member,body)
         out.writestr('xl/styles.xml',_styles())

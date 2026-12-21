@@ -1,0 +1,60 @@
+"""Editable XLSX invoice presentation with an explicit tax treatment."""
+from decimal import Decimal
+import math
+from order_print import amount_in_words, sheet_builder, styled_workbook
+
+ORG_FIELDS=(('inn','ИНН',(10,12)),('kpp','КПП',(9,)),('legal_address','Юридический адрес',()),('bank_name','Банк',()),('bank_bik','БИК',(9,)),('bank_corr','Корр. счёт',(20,)),('bank_account','Расчётный счёт',(20,)),('director','Руководитель',()),('accountant','Главный бухгалтер',()))
+CLIENT_FIELDS=ORG_FIELDS[:3]
+
+def describe(p):
+    tokens=[p.get('name','') or 'не указан']
+    for k,label in [('inn','ИНН'),('kpp','КПП')]:
+        if p.get(k):tokens.append(label+' '+p[k])
+    if p.get('legal_address'):tokens.append(p['legal_address'])
+    return ', '.join(tokens)
+
+def invoice_workbook(d, parties, base_workbook):
+    rows, merged, row=sheet_builder()
+    org,payer,consignee=(parties[key] for key in ('org','payer','consignee'))
+    def labeled(label,value, length=85, height=20):
+        row(min(105,max(height,13*math.ceil(len(value)/length)+6)),[('A',label,1,'B'),('C',value,0,'J')])
+    row(24,[('A',d['organization'],1,'J')])
+    if org.get('legal_address'):row(28,[('A',org['legal_address'],0,'J')])
+    row(10)
+    row(23,[('A','Образец заполнения платёжного поручения',1,'J')])
+    row(24,[('A',org.get('bank_name','') or 'Банк не указан',5,'F'),('G','БИК',3,None),('H',org.get('bank_bik',''),5,'J')])
+    row(20,[('A','Банк получателя',5,'F'),('G','Корр. счёт',3,None),('H',org.get('bank_corr',''),5,'J')])
+    row(21,[('A','ИНН '+org.get('inn',''),5,'C'),('D','КПП '+org.get('kpp',''),5,'F'),('G','Счёт №',3,None),('H',org.get('bank_account',''),5,'J')])
+    row(24,[('A','Получатель: '+d['organization'],5,'J')])
+    missing=[]
+    for field,label in [('inn','ИНН'),('bank_name','банк'),('bank_bik','БИК'),('bank_account','расчётный счёт')]:
+        if not org.get(field):missing.append(label)
+    if missing:row(28,[('A','Не заполнены реквизиты для оплаты: '+', '.join(missing)+'.',1,'J')])
+    row(12)
+    date='.'.join(reversed(d['date'][:10].split('-')))
+    row(30,[('A',f'СЧЁТ № {d["num"]:05} от {date}',2,'J')])
+    if parties.get('basis'):labeled('Основание',parties['basis'])
+    labeled('Плательщик',describe(payer))
+    labeled('Грузополучатель',describe(consignee),height=26)
+    if d.get('address'):labeled('Доставка',d['address'])
+    row(10)
+    hdr=len(rows)+1
+    row(24,[('A','№',3,None),('B','Наименование товара',3,'F'),('G','Цена',3,None),('H','Кол-во',3,None),('I','Ед. изм.',3,None),('J','Сумма',3,None)])
+    for i,x in enumerate(d['items'],1):
+        name=x['name']
+        if x.get('discount'):name+=f' (скидка {Decimal(x["discount"])/100:g}%)'
+        lines=sum(max(1,math.ceil(len(t)/57)) for t in name.split('\n'))
+        row(min(110,max(19,lines*13+6)),[('A',i,4,None),('B',name,5,'F'),('G',Decimal(x['price'])/100,6,None),
+              ('H',Decimal(x['qty'])/1000,7,None),('I',x['unit'],4,None),('J',Decimal(x['total'])/100,6,None)])
+    row(24,[('A','Итого:',9,'I'),('J',Decimal(d['total'])/100,8,None)])
+    if org.get('invoice_vat_status')=='without':
+        row(21,[('A','НДС: без НДС',9,'I'),('J',Decimal(0),8,None)])
+    else:row(22,[('A','Режим НДС не указан. Проверьте сумму до передачи счёта.',1,'J')])
+    row(10)
+    row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])
+    if d.get('comment'):labeled('Примечание',d['comment'],100)
+    row(12)
+    row(24,[('A','Руководитель: __________________',0,'F'),('G',org.get('director',''),0,'J')])
+    row(24,[('A','Главный бухгалтер: _______________',0,'F'),('G',org.get('accountant',''),0,'J')])
+    widths=(6,10,15,7,9,10,12,10,11,14)
+    return styled_workbook(rows,merged,widths,hdr,'Счёт',base_workbook)

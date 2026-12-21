@@ -3,6 +3,7 @@ import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.par
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
+from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
 ROOT=Path(__file__).resolve().parent
 TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
 CHILD={'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
@@ -11,6 +12,7 @@ SCHEMA="""
 pragma foreign_keys=on;
 create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0);
 create table if not exists clients(id integer primary key, name text not null, address text not null default '');
+create table if not exists client_requisites(id integer primary key references clients(id) on delete cascade, body text not null);
 create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
@@ -31,6 +33,33 @@ def positive(v,scale=1,limit=10**11,zero=True):
 def parse_id(v):
  if isinstance(v,bool) or not str(v).isascii() or not str(v).isdigit() or len(str(v))>10 or int(v)<1:raise Bad('Неверная ссылка.')
  return int(v)
+def validated_fields(p, spec):
+ result={}
+ for key,label,lengths in spec:
+  raw=p.get(key,'')
+  if lengths and isinstance(raw,str) and raw.strip():
+   val=''.join(raw.split())
+   if not val.isascii() or not val.isdigit() or len(val) not in lengths:
+    raise Bad(label+': укажите '+ ' или '.join(map(str,lengths))+' цифр.')
+   result[key]=val
+  else:
+   result[key]=txt(p,key,450 if key=='legal_address' else 200) if not lengths else ''
+ return result
+def client_record(c, id):
+ src=c.execute('select c.*,r.body from clients c left join client_requisites r on r.id=c.id where c.id=?',(id,)).fetchone()
+ if not src:raise Bad('Выберите контрагента.')
+ result=dict(src); result.update(json.loads(result.pop('body') or '{}'))
+ return result
+def invoice_snapshot(c,d,consignee=None):
+ h=settings(c)
+ org=h.get('requisites',{}) if d['organization']==h['organization'] else {}
+ payer=client_record(c,d['client'])
+ dest=client_record(c,consignee) if consignee and consignee!=d['client'] else payer
+ basis=''
+ if d.get('parent'):
+  source=get(c,d['parent'])
+  basis=f'{TITLES[source["kind"]]} № {source["num"]:05} от '+'.'.join(reversed(source['date'][:10].split('-')))
+ return dict(org=org,payer=payer,consignee=dest,basis=basis)
 def times():
  return dt.datetime.now().strftime('%Y-%m-%dT%H:%M')
 def valid_date(x,stamp=False):
@@ -183,13 +212,28 @@ def make(c,p):
  else:
   c.execute('insert into seq values(?,1) on conflict(kind) do update set n=n+1',(kind,))
   num=c.execute('select n from seq where kind=?',(kind,)).fetchone()[0]
- body=dump(dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines))
+ body=dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines)
+ if kind=='invoice':
+  v=p.get('consignee',old.get('consignee') if old else None)
+  consignee=parse_id(v) if v else None
+  previous=old.get('invoice_snapshot') if old and (org,client,consignee)==(old['organization'],old['client'],old.get('consignee')) else None
+  body['consignee']=consignee
+  body['invoice_snapshot']=previous or invoice_snapshot(c,dict(organization=org,client=client,parent=parent),consignee)
+ body=dump(body)
  if old:
   c.execute('update docs set client=?,organization=?,warehouse=?,body=?,total=?,rev=rev+1 where id=?',(client,org,wh,body,total,old['id']));id=old['id']
  else:
   id=c.execute('insert into docs(kind,num,parent,client,organization,warehouse,body,total) values(?,?,?,?,?,?,?,?)',(kind,num,parent,client,org,wh,body,total)).lastrowid
  if (old or posted) and kind in {'shipment','receipt','return'} and not h['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Не хватает товара на складе. Документ не сохранён.')
  return present(c,get(c,id),True)
+def update_invoice_snapshot(c,p):
+ ident=parse_id(p.get('id')); rec=get(c,ident)
+ if rec['kind']!='invoice' or positive(p.get('rev',0))!=rec['rev']:
+  raise Bad('Счёт изменился. Откройте его заново.')
+ current=json.loads(c.execute('select body from docs where id=?',(ident,)).fetchone()[0])
+ current['invoice_snapshot']=invoice_snapshot(c,rec,rec.get('consignee'))
+ c.execute('update docs set body=?,rev=rev+1 where id=?',(dump(current),ident))
+ return present(c,get(c,ident),True)
 def workbook(rows):
  from xml.sax.saxutils import escape
  def col(n):
@@ -222,6 +266,9 @@ def order_export(c,d):
  if d['kind']!='order':raise Bad('Этот бланк предназначен для заказа покупателя.')
  client=c.execute('select name from clients where id=?',(d['client'],)).fetchone()
  return order_workbook(d,client[0] if client else '',workbook)
+def invoice_export(c,d):
+ if d['kind']!='invoice':raise Bad('Этот бланк предназначен для счёта покупателю.')
+ return invoice_workbook(d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee')),workbook)
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -259,6 +306,7 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/invoice-requisites':r=update_invoice_snapshot(c,p)
        elif path=='/api/catalog':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
@@ -266,10 +314,24 @@ def main():
        elif path=='/api/clients':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
-        r={'id':c.execute('insert into clients(name,address) values(?,?)',(name,txt(p,'address',450))).lastrowid}
+        address=txt(p,'address',450)
+        cid=parse_id(p['id']) if p.get('id') else None
+        if cid:
+         client_record(c,cid)
+         c.execute('update clients set name=?,address=? where id=?',(name,address,cid))
+        else:cid=c.execute('insert into clients(name,address) values(?,?)',(name,address)).lastrowid
+        c.execute('insert into client_requisites(id,body) values(?,?) on conflict(id) do update set body=excluded.body',(cid,dump(validated_fields(p,CLIENT_FIELDS))))
+        r={'id':cid}
        elif path=='/api/settings':
         r={'organization':txt(p,'organization'),'warehouse':txt(p,'warehouse'),'allow_negative':p.get('allow_negative') is True,'protect_reserve':p.get('protect_reserve') is True,'line_reserve':p.get('line_reserve') is True}
         if not r['organization'] or not r['warehouse']:raise Bad('Укажите организацию и склад.')
+        kv=p.get('requisites')
+        if isinstance(kv,dict):
+         r['requisites']=validated_fields(kv,ORG_FIELDS)
+         r['requisites']['invoice_vat_status']='without' if kv.get('invoice_vat_status')=='without' else ''
+        else:
+         oldh=settings(c)
+         if oldh['organization']==r['organization']:r['requisites']=oldh.get('requisites',{})
         if not r['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Сначала исправьте отрицательные остатки.')
         c.execute('update app_settings set body=? where single=1',(dump(r),))
        else:return self.result({'error':'Не найдено.'},404)
@@ -277,7 +339,7 @@ def main():
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);_,by_order=warehouse_state(rows);totals={}
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,catalog=balances_for(c,h['warehouse']),clients=[dict(x) for x in c.execute('select * from clients order by name')],docs=[present(c,x,reserve_totals=totals) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,catalog=balances_for(c,h['warehouse']),clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[present(c,x,reserve_totals=totals) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -294,6 +356,8 @@ def main():
       if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='order-xlsx':
        return self.send(order_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="order-form-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4]=='invoice-xlsx':
+       return self.send(invoice_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="invoice-form-{d["num"]:05}.xlsx"'})
      return self.result({'error':'Не найдено.'},404)
    except (ValueError,UnicodeError,sqlite3.IntegrityError) as e:
     self.result({'error':str(e) if isinstance(e,Bad) else 'Не удалось сохранить или прочитать данные.'},400)

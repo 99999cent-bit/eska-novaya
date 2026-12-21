@@ -11,6 +11,8 @@ const groups={
  'Товары':[['catalog','Товары и услуги']], 'CRM':[['clients','Контрагенты']], 'Склад':[['receipt','Оприходования'],['stock','Остатки']],
  'Деньги':[['payment','Платежи']], 'Моя компания':[['settings','Настройки компании']]
 };
+const companyReq=[['inn','ИНН',12],['kpp','КПП',9],['legal_address','Юридический адрес'],['bank_name','Банк'],['bank_bik','БИК',9],['bank_corr','Корреспондентский счёт',20],['bank_account','Расчётный счёт',20],['director','Руководитель'],['accountant','Главный бухгалтер']];
+const reqFields=(fields,values,prefix='')=>fields.map(([id,text,max])=>'<label>'+text+' <input name="'+prefix+id+'" '+(max?'inputmode="numeric" maxlength="'+max+'"':'')+' value="'+esc(values?.[id]||'')+'"></label>').join('');
 const paths={company:'M3 19V7h18v12z M8 7V4h8v3 M3 11h18',purchases:'M3 6h2l2 10h12l2-7H6 M8 20h1m8 0h1',sales:'M5 8h14l2 13H3Z M9 9V5a3 3 0 0 1 6 0v4',goods:'M3 5h18v14H3z M9 5v5h6V5 M6 16h6',people:'M7 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6 M2 20v-3a5 5 0 0 1 10 0v3 M17 9a3 3 0 1 0 0-6 M14 13a5 5 0 0 1 8 4v3',stock:'M3 8l9-5 9 5v13H3z M7 21V12h10v9 M7 16h10',payment:'M2 5h20v14H2z M2 9h20 M5 15h5'};
 const heads=[['Моя компания','company'],['Закупки','purchases'],['Продажи','sales'],['Товары','goods'],['CRM','people'],['Склад','stock'],['Деньги','payment'],['Розница','sales'],['Онлайн-торговля','goods'],['Производство','stock']];
 let db,section='order',active='Продажи',draft=null,snapshot='',openedPage='',detail='items',filtersOn=false,query='',statusFilter='',err='',pending=false,catalogForm=false,clientForm=false;
@@ -144,7 +146,8 @@ function doc(){
  document.title=title+' · ESKA Новая';
  const children=can.map(t=>btn('child',esc(db.titles[t]),'','data-kind="'+t+'" '+(!d.id||d.status==='cancel'?'disabled':''))).join('');
  const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download>Заказ · Excel</a>':'';
- const printMenu=orderPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(k==='order'?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download>Счёт на оплату · Excel</a>':'';
+ const printMenu=orderPrint+invoicePrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -153,28 +156,37 @@ function doc(){
  label('Склад',inField('warehouse','text',d.parent?'readonly':''))+
  label('Адрес доставки',inField('address'))+
  (k==='receipt'?'':label('<span class="req">*</span> Контрагент','<select data-key="client" aria-label="Контрагент" '+(d.parent?'disabled':'')+'>'+opt([['','Выберите контрагента'],...db.clients.map(x=>[x.id,x.name])],d.client)+'</select>'))+
+ (k==='invoice'?label('Грузополучатель','<select data-key="consignee" aria-label="Грузополучатель">'+opt([['','Совпадает с плательщиком'],...db.clients.map(x=>[x.id,x.name])],d.consignee)+'</select>'):'')+
  (k==='order'?label('План. дата отгрузки',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',k==='receipt')+'</div>'+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
+ (k==='invoice'?invoiceReqStatus(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',k==='payment'?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+'</div>'+
  (detail==='items'?lines():linked())+
  '<div class="totals">Общая стоимость <output id="total">'+money(calc())+' ₽</output></div>';
 }
+function invoiceReqStatus(d){
+ const current=d.organization===db.settings.organization?db.settings.requisites||{}:{}, org=d.invoice_snapshot?.org||current;
+ const missing=[['inn','ИНН'],['bank_name','банк'],['bank_bik','БИК'],['bank_account','расчётный счёт']].filter(([key])=>!org[key]).map(([,label])=>label);
+ if(org.invoice_vat_status!=='without')missing.push('режим НДС');
+ const general=missing.length?'Не заполнены: '+missing.join(', ')+'. Проверьте раздел «Моя компания → Настройки компании».':'Реквизиты для бланка заполнены.';
+ return '<p class="info">'+esc(general)+(d.id&&d.invoice_snapshot?' Счёт использует сохранённые реквизиты.':d.id?' Старый счёт без сохранённых реквизитов: Excel использует текущие карточки.':'')+(d.id?' '+btn('refresh-invoice-req','Обновить реквизиты из карточек'):'')+'</p>';
+}
 function directory(){
  const isCat=section!=='clients', isStock=section==='stock', list=isCat?db.catalog:db.clients;
- const make=section==='catalog'?catalogForm:clientForm;
- const show=make&&!isStock?'<form class="formbox" id="directory"><label>Наименование <input name="name" required></label>'+
- (isCat?'<label>Артикул <input name="sku"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address"></label>')+
+ const make=section==='catalog'?catalogForm:clientForm, rec=section==='clients'&&clientForm&&clientForm.id?clientForm:{};
+ const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
+ (isCat?'<label>Артикул <input name="sku"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
  return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary'))+'</div>'+show+
- '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th>')+'</tr></thead><tbody>'+
- list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td>')+'</tr>').join('')+'</tbody></table>'+
+ '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
+ list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
 }
 function settings(){
  const h=db.settings;
- return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><button class="primary">Сохранить настройки</button></form>';
+ return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для счета<select name="req_invoice_vat_status">'+opt([['','Не указан'],['without','Без НДС']],h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Расчёт НДС по ставкам пока не реализован. Не указывайте «Без НДС», если этот режим к вам не относится.</p><button class="primary">Сохранить настройки</button></form>';
 }
 function render(){
  header();
@@ -222,6 +234,13 @@ document.addEventListener('click',async e=>{
   else if(a==='add'){draft.items.push({product:'',qty:'1',price:'0',discount:'0'});render();}
   else if(a==='del'){draft.items.splice(Number(b.closest('[data-line]').dataset.line),1);render();}
   else if(a==='child'){if(dirty()){notice('Сначала сохрани изменения.');return;}pending=true; const basis=await api('/api/docs/'+draft.id);section=b.dataset.kind;active=Object.keys(groups).find(k=>groups[k].some(x=>x[0]===section))||active;draft=empty(section,basis);snapshot=JSON.stringify(draft);detail='items';err='';render();}
+  else if(a==='refresh-invoice-req'){
+   if(dirty()){notice('Сначала сохрани изменения в счёте.');return;}
+   if(!confirm('Заменить сохранённые реквизиты в счёте на текущие из карточек? Суммы и позиции не изменятся.'))return;
+   pending=true;err='';
+   const x=await api('/api/invoice-requisites',{id:draft.id,rev:draft.rev});await refresh();
+   draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Реквизиты обновлены');
+  }
   else if(a==='save'){
    pending=true;err='';b.disabled=true;const x=await api('/api/docs',draft);await refresh();
    draft=fromSaved(x);snapshot=JSON.stringify(draft);notice('Документ сохранён');render();
@@ -231,15 +250,23 @@ document.addEventListener('click',async e=>{
    const d=draft;$('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
   }
+  else if(a==='dir-edit'){clientForm=db.clients.find(x=>x.id===Number(b.dataset.id))||false;render();}
   else if(a==='dir-add'||a==='dir-cancel'){if(section==='catalog')catalogForm=a==='dir-add';else clientForm=a==='dir-add';render();}
  }catch(ex){err=ex.message;render();}finally{pending=false;}
 });
 main.addEventListener('submit',async e=>{
- if(!['directory','settings'].includes(e.target.id)||pending)return;
- e.preventDefault();pending=true;
+ const formId=e.target.getAttribute('id');
+ if(!['directory','settings'].includes(formId))return;
+ e.preventDefault();
+ if(pending)return;
+ pending=true;
  const o=Object.fromEntries(new FormData(e.target));
- const s=e.target.id==='settings'?'settings':section;
- if(s==='settings')for(const k of ['allow_negative','protect_reserve','line_reserve'])o[k]=!!o[k];
+ const s=formId==='settings'?'settings':section;
+ if(s==='settings'){
+  for(const k of ['allow_negative','protect_reserve','line_reserve'])o[k]=!!o[k];
+  o.requisites={};
+  for(const k of Object.keys(o))if(k.startsWith('req_')){o.requisites[k.slice(4)]=o[k];delete o[k];}
+ }
  try{await api('/api/'+s,o);await refresh();err='';clientForm=catalogForm=false;render();notice('Сохранено');}
  catch(ex){err=ex.message;const error=document.createElement('div');error.className='error';error.setAttribute('role','alert');error.textContent=err;main.querySelector('.error')?.remove();main.prepend(error);}
  finally{pending=false;}
