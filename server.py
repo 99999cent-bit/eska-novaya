@@ -217,6 +217,11 @@ def export_rows(c,d):
  r.extend([[x['name'],x['sku'],x['unit'],x['qty']/1000,x['price']/100,x['discount']/100,x['total']/100] for x in d['items']])
  r.extend([[],['Итого',d['total']/100]])
  return r
+def order_export(c,d):
+ from order_print import order_workbook
+ if d['kind']!='order':raise Bad('Этот бланк предназначен для заказа покупателя.')
+ client=c.execute('select name from clients where id=?',(d['client'],)).fetchone()
+ return order_workbook(d,client[0] if client else '',workbook)
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -287,6 +292,8 @@ def main():
       parts=path.split('/'); d=get(c,parse_id(parts[3]))
       if len(parts)==4:return self.result(present(c,d,True))
       if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4]=='order-xlsx':
+       return self.send(order_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="order-form-{d["num"]:05}.xlsx"'})
      return self.result({'error':'Не найдено.'},404)
    except (ValueError,UnicodeError,sqlite3.IntegrityError) as e:
     self.result({'error':str(e) if isinstance(e,Bad) else 'Не удалось сохранить или прочитать данные.'},400)

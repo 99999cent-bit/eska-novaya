@@ -143,7 +143,8 @@ function doc(){
  const d=draft,k=d.kind,title=db.titles[k], can=(db.child[k]||[]);
  document.title=title+' · ESKA Новая';
  const children=can.map(t=>btn('child',esc(db.titles[t]),'','data-kind="'+t+'" '+(!d.id||d.status==='cancel'?'disabled':''))).join('');
- const printMenu=btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>Скачать XLSX</a>';
+ const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download>Заказ · Excel</a>':'';
+ const printMenu=orderPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(k==='order'?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
