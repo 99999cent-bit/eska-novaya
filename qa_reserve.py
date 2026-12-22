@@ -1,3 +1,4 @@
+import os
 import os,subprocess,tempfile,sys,json,urllib.request as u, urllib.error as e
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
@@ -42,7 +43,7 @@ def run():
     save('order',8,id=excess['id'],rev=excess['rev'],reserve=True,status='cancel')
     balances(4.5,0,4.5)
     with sync_playwright() as pw:
-     b=pw.chromium.launch(executable_path=str(ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'),args=['--no-sandbox'])
+     b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM') or None,args=['--no-sandbox'])
      p=b.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
      errors=[];p.on('pageerror',lambda ex:errors.append(str(ex)))
      p.goto(url);expect(p.get_by_role('heading',name='Заказы покупателей')).to_be_visible()

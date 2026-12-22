@@ -1,3 +1,4 @@
+import os
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import base64, io, json, shutil, subprocess, sys
@@ -53,8 +54,8 @@ def run():
      assert 'A4' in info and float(info.split(':')[1].split('x')[0]) > float(info.split('x')[1].split()[0]) and next(x for x in output.splitlines() if x.startswith('Pages:')).split(':')[-1].strip()=='1',output
      pdftext=subprocess.check_output(['pdftotext','-layout',str(path/'torg12.pdf'),'-'],text=True);assert 'ТОВАРНАЯ НАКЛАДНАЯ' in pdftext
     with sync_playwright() as pw:
-     exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
-     br=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+     exe=os.environ.get('CHROMIUM') or None
+     br=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
      browser=br.new_page(viewport=dict(width=390,height=844),has_touch=True,is_mobile=True,accept_downloads=True)
      browser.goto((ROOT/'docs/index.html').as_uri())
      browser.get_by_role('button',name='Отгрузки',exact=True).click()

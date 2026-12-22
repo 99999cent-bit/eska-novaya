@@ -1,3 +1,4 @@
+import os
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import io, json, subprocess, sys
@@ -54,8 +55,8 @@ with TemporaryDirectory() as td:
    r=api('docs',dict(base,kind='return',parent=shipping['id'],items=[dict(line,qty='1.25')]))
    assert r['total']==13725
    with sync_playwright() as pw:
-    exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
-    b=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+    exe=os.environ.get('CHROMIUM') or None
+    b=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
     page=b.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
     page.goto(url)
     page.get_by_role('button',name='+ Заказ покупателя',exact=True).click()

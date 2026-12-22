@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from io import BytesIO
 import base64, json, os, shutil, subprocess, sys
@@ -35,9 +36,9 @@ def run():
    pdftext=subprocess.check_output(['pdftotext','-layout',str(td/'long.pdf'),'-'],text=True);assert pdftext.count('Наименование товара')==int(val('long.pdf'))
    assert '31590' in pdftext.replace(' ','').replace(',','').replace('\u00a0','') or '31,590.00' in pdftext
    print('PASS: A4 PDF via LibreOffice, one page / multipage with repeating table header.')
-  exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
+  exe=os.environ.get('CHROMIUM') or None
   with sync_playwright() as pw:
-   br=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+   br=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
    p=br.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True,accept_downloads=True)
    p.goto((ROOT/'docs/index.html').as_uri())
    p.get_by_role('button',name='00001',exact=True).click()

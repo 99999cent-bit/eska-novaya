@@ -1,0 +1,168 @@
+"""Operations share the caller's SQLite transaction. Amounts in kopecks, quantities in thousandths."""
+import datetime as dt
+import json
+from decimal import Decimal
+from order_print import sheet_builder, styled_workbook, amount_in_words
+from invoice_print import describe
+from vat import printable_totals, printable_line
+
+SCHEMA="""
+create table if not exists deals(
+ id integer primary key, source integer unique not null references docs(id),
+ number text not null collate nocase unique, body text not null, rev integer not null default 1);
+create table if not exists tasks(
+ id integer primary key, doc integer not null references docs(id), title text not null,
+ due text not null, owner text not null, done integer not null default 0, rev integer not null default 1);
+create table if not exists history(
+ id integer primary key, doc integer not null references docs(id), stamp text not null, action text not null);
+"""
+
+def history(c,doc,action):
+    c.execute('insert into history(doc,stamp,action) values(?,?,?)',(doc,dt.datetime.now().isoformat(timespec='minutes'),action))
+
+def task(s,c,p):
+    d=s.get(c,s.parse_id(p.get('doc')))
+    if p.get('id'):
+        done=p.get('done')
+        if type(done)!=bool:raise s.Bad('Не указан статус задачи.')
+        t=c.execute('select * from tasks where id=? and doc=? and rev=?',(s.parse_id(p['id']),d['id'],s.parse_id(p.get('rev')))).fetchone()
+        if not t:raise s.Bad('Задача уже изменена. Обновите список.')
+        c.execute('update tasks set done=?,rev=rev+1 where id=?',(done,t['id']))
+        history(c,d['id'],('Выполнена' if done else 'Возобновлена')+' задача «'+t['title']+'»')
+        return dict(id=t['id'])
+    title=s.txt(p,'title',300)
+    due=s.valid_date(s.txt(p,'due'))
+    if not title or not due:raise s.Bad('Заполните задачу и срок.')
+    rid=c.execute('insert into tasks(doc,title,due,owner) values(?,?,?,?)',(d['id'],title,due,s.txt(p,'owner'))).lastrowid
+    history(c,d['id'],'Добавлена задача «'+title+'»')
+    return dict(id=rid)
+
+def deal(s,c,p):
+    source=s.get(c,s.parse_id(p.get('source')))
+    if source['kind'] not in ('order','invoice') or source['status']=='cancel':raise s.Bad('Выберите действующий заказ или счёт.')
+    old=c.execute('select * from deals where source=?',(source['id'],)).fetchone()
+    if old and (old['id']!=p.get('id') or old['rev']!=p.get('rev')) or not old and p.get('id'):
+        raise s.Bad('Договор уже изменён. Обновите данные.')
+    if source['rev']!=p.get('source_rev'):raise s.Bad('Основание изменено. Откройте его заново.')
+    raw=p.get('days')
+    if not str(raw).isascii() or not str(raw).isdigit() or len(str(raw))>4 or not 1<=int(raw)<=3650:raise s.Bad('Срок поставки от 1 до 3650 дней.')
+    unit=s.txt(p,'unit')
+    if unit not in ('work','calendar'):raise s.Bad('Выберите рабочие или календарные дни.')
+    date=s.valid_date(s.txt(p,'date'))
+    if not date:raise s.Bad('Укажите дату договора.')
+    number=s.txt(p,'number',80)
+    if not number and old:number=old['number']
+    while not number:
+        c.execute("insert into seq values('contract',1) on conflict(kind) do update set n=n+1")
+        candidate='Д-%05d'%c.execute("select n from seq where kind='contract'").fetchone()[0]
+        if not c.execute('select 1 from deals where number=?',(candidate,)).fetchone():number=candidate
+    if c.execute('select 1 from deals where number=? and source<>?',(number,source['id'])).fetchone():raise s.Bad('Номер договора уже используется.')
+    snap=json.loads(old['body'])['snapshot'] if old else dict(doc=source,parties=source.get('invoice_snapshot') or s.invoice_snapshot(c,source),label=s.TITLES[source['kind']])
+    body=s.dump(dict(date=date,days=int(raw),unit=unit,terms=s.txt(p,'terms',3000),snapshot=snap))
+    if old:
+        c.execute('update deals set number=?,body=?,rev=rev+1 where id=?',(number,body,old['id']))
+    else:c.execute('insert into deals(source,number,body) values(?,?,?)',(source['id'],number,body))
+    history(c,source['id'],('Изменён' if old else 'Создан')+' договор № '+number)
+    return s.decoded(c.execute('select * from deals where source=?',(source['id'],)).fetchone())
+
+def deals(s,c):
+    out=[]
+    for r in c.execute('select * from deals order by id desc'):
+        d=s.decoded(r)
+        doc=d.pop('snapshot')['doc']
+        out.append(dict(d,client=doc['client'],organization=doc['organization'],total=doc['total']))
+    return out
+
+def contract_book(s,c,source):
+    from textwrap import wrap
+    r=c.execute('select * from deals where source=?',(source,)).fetchone()
+    if not r:raise s.Bad('Договор не найден.')
+    v=s.decoded(r)
+    snap=v['snapshot']
+    d=snap['doc']
+    org=snap['parties']['org']
+    buyer=snap['parties']['payer']
+    rows,merges,row=sheet_builder()
+    fmt=lambda date: '.'.join(reversed(date[:10].split('-')))
+    def paragraph(t,style=0):
+        for line in t.splitlines():
+            for chunk in wrap(line,88) or ['']:row(24,[('A',chunk,style,'J')])
+    paragraph('Договор поставки № '+v['number']+' от '+fmt(v['date']),2)
+    paragraph('Проект для согласования   •   '+snap['label']+' № %05d от '%d['num']+fmt(d['date']),10)
+    paragraph('Поставщик — '+describe(dict(org,name=d['organization'])))
+    paragraph('Покупатель — '+describe(buyer))
+    paragraph('1. Предмет и стоимость поставки',1)
+    hdr=len(rows)+1
+    row(28,[('A','№',3,None),('B','Наименование и условия',3,'F'),('G','Ед.',3,None),('H','Кол-во',3,None),('I','Цена, ₽',3,None),('J','Сумма, ₽',3,None)])
+    for i,x in enumerate(d['items'],1):
+        rate=printable_line(d,x)[1]
+        name=x['name']+(' · скидка %g%%'%(x['discount']/100) if x['discount'] else '')+(' · '+('НДС ' if rate!='Без НДС' else '')+rate if rate else '')
+        row(18+15*len(wrap(name,36)),[('A',i,4,None),('B',name,5,'F'),('G',x['unit'],4,None),('H',Decimal(x['qty'])/1000,7,None),('I',Decimal(x['price'])/100,6,None),('J',Decimal(x['total'])/100,6,None)])
+    row(24,[('A','Итого, ₽',9,'I'),('J',Decimal(d['total'])/100,8,None)])
+    _,tax,caption=printable_totals(d)
+    if tax is not None:row(20,[('A',caption,9,'I'),('J',Decimal(tax)/100,8,None)])
+    else:paragraph('Режим НДС требует уточнения.')
+    paragraph(amount_in_words(d['total']),1)
+    paragraph('2. Поставка и расчёты',1)
+    paragraph('Срок поставки в '+('рабочих' if v['unit']=='work' else 'календарных')+' днях — '+str(v['days'])+'.')
+    paragraph('Адрес доставки — '+(d['address'] or '____________________________'))
+    paragraph(v['terms'] or 'Порядок оплаты и начало срока поставки подлежат согласованию.')
+    paragraph('3. Реквизиты и подписи сторон',1)
+    for title,party in [('Поставщик',dict(org,name=d['organization'])),('Покупатель',buyer)]:
+        paragraph(title+' — '+describe(party))
+        bank=', '.join(prefix+party[k] for k,prefix in [('bank_account','р/с '),('bank_name',''),('bank_bik','БИК '),('bank_corr','к/с ')] if party.get(k))
+        if bank:paragraph(bank)
+    row(38,[('A','Поставщик  __________________',1,'E'),('F','Покупатель  __________________',1,'J')])
+    return styled_workbook(rows,merges,(5,8,12,10,8,8,7,10,14,16),hdr,'Договор',s.workbook)
+
+def update_orders(s,c,p):
+    records=p.get('rows')
+    if not isinstance(records,list) or not 1<=len(records)<=500:raise s.Bad('Выберите от 1 до 500 заказов.')
+    status=s.txt(p,'status')
+    if status and status not in s.STATUS:raise s.Bad('Проверьте статус.')
+    if not status and 'due' not in p:raise s.Bad('Выберите действие.')
+    for entry in records:
+        if not isinstance(entry,dict):raise s.Bad('Ошибка выбора.')
+        d=s.get(c,s.parse_id(entry.get('id')))
+        if d['kind']!='order' or d['rev']!=entry.get('rev'):raise s.Bad('Заказ изменён. Обновите список.')
+        if status:
+            if status=='cancel' and len(s.descendants(c,d['id']))>1:raise s.Bad('Нельзя отменить заказ со связанными документами.')
+            d['status']=status
+        if 'due' in p:d['due']=s.valid_date(s.txt(p,'due'))
+        c.execute('update docs set body=json_set(body,\'$.status\',?,\'$.due\',?),rev=rev+1 where id=?',(d['status'],d['due'],d['id']))
+        history(c,d['id'],'Изменён статус заказа' if status else 'Изменена плановая дата отгрузки')
+    return {'count':len(records)}
+
+def print_grid(data):
+    """Read our own styled XLSX to keep browser print and export on the same data."""
+    from io import BytesIO
+    from zipfile import ZipFile
+    from xml.etree import ElementTree as tree
+    import re
+    with ZipFile(BytesIO(data)) as z:
+        page=tree.fromstring(z.read('xl/worksheets/sheet1.xml'))
+    ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    widths=[float(n.get('width')) for n in page.iter(ns+'col')]
+    def col(ref):
+        return ord(ref[0])-65
+    spans={}
+    for m in page.iter(ns+'mergeCell'):
+        a,b=m.get('ref').split(':')
+        spans[a]=col(b)-col(a)+1
+    rows=[]
+    for row in page.iter(ns+'row'):
+        cells=[]
+        offset=0
+        for cell in row:
+            ref=cell.get('r')
+            start=col(ref)
+            if start>offset:cells.append([0,start-offset,''])
+            style=int(cell.get('s','0'))
+            value=cell.findtext(ns+'v')
+            if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
+            elif style in (6,8):value=f'{Decimal(value):,.2f}'.replace(',',' ').replace('.',',')
+            elif style==7:value=format(Decimal(value),'f').replace('.',',')
+            cells.append([style,spans.get(ref,1),value])
+            offset=start+spans.get(ref,1)
+        rows.append(cells)
+    return dict(rows=rows,widths=[round(x*100/sum(widths)) for x in widths])

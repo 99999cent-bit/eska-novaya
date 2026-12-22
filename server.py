@@ -1,4 +1,6 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
+import sys, workflow
+app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -8,8 +10,11 @@ from shipment_print import SHIPMENT_FIELDS, waybill_workbook, specification_work
 from upd_print import UPD_FIELDS, upd_workbook
 from vat import MODES, RATES, KINDS as VAT_KINDS, vat_mode, line_amount
 ROOT=Path(__file__).resolve().parent
-TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
-CHILD={'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
+TITLES={'purchase':'Заказ поставщику','supplier_invoice':'Счёт поставщика','accept':'Приёмка','supplier_return':'Возврат поставщику','outgoing':'Исходящий платёж','writeoff':'Списание','transfer':'Перемещение','order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
+INTERNAL={'receipt','transfer','writeoff'}
+PAYMENTS={'payment','outgoing'}
+MOVEMENTS={'shipment':-1,'receipt':1,'return':1,'accept':1,'supplier_return':-1,'writeoff':-1,'transfer':-1}
+CHILD={'purchase':{'supplier_invoice','accept','outgoing'},'supplier_invoice':{'accept','outgoing'},'accept':{'supplier_return','outgoing'},'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
 STATUS={'new','confirmed','assembled','shipped','delivered','returned','cancel'}
 SCHEMA="""
 pragma foreign_keys=on;
@@ -20,7 +25,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-"""
+""" + workflow.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -101,12 +106,16 @@ def dockind(p):
  k=txt(p,'kind',20)
  if k not in TITLES:raise Bad('Этот тип документа ещё не реализован.')
  return k
-def stock(c):
+def stock(c,rows=None):
  balances={}
- for x in documents(c):
-  if not x.get('posted') or x['status']=='cancel' or x['kind'] not in {'shipment','receipt','return'}:continue
-  sign=-1 if x['kind']=='shipment' else 1
-  for k,n in quantities(x['items']).items():balances[x['warehouse'],k]=balances.get((x['warehouse'],k),0)+n*sign
+ for x in (documents(c) if rows is None else rows):
+  if not x.get('posted') or x['status']=='cancel' or x['kind'] not in MOVEMENTS:continue
+  for k,n in quantities(x['items']).items():
+   key=x['warehouse'],k
+   balances[key]=balances.get(key,0)+n*MOVEMENTS[x['kind']]
+   if x['kind']=='transfer':
+    target=x['target'],k
+    balances[target]=balances.get(target,0)+n
  return balances
 def warehouse_state(rows):
  byid={d['id']:d for d in rows}
@@ -134,8 +143,8 @@ def warehouse_state(rows):
     key=(d['warehouse'],pid)
     all_res[key]=all_res.get(key,0)+left
  return all_res,per_order
-def balances_for(c,wh,own=None):
- physical=stock(c);reserved,orders=warehouse_state(documents(c))
+def balances_for(c,wh,own=None,cached=None):
+ physical,(reserved,orders)=cached or (stock(c),warehouse_state(documents(c)))
  return [dict(row)|{'on_hand':physical.get((wh,row['id']),0),
                     'reserved':reserved.get((wh,row['id']),0),
                     'own_reserved':orders.get((own,row['id']),0),
@@ -144,15 +153,17 @@ def balances_for(c,wh,own=None):
 def linked(c,d):
  return descendants(c,ancestors(c,d)['id'])
 def pay_for(c,d):
- return sum(x['total'] for x in descendants(c,d['id']) if x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+ return sum(x['total'] for x in descendants(c,d['id']) if x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
 def ship_for(c,d):
- return sum(x['total'] for x in descendants(c,d['id']) if x['kind']=='shipment' and x['posted'] and x['status']!='cancel')
+ return sum(x['total'] for x in descendants(c,d['id']) if x['kind'] in ('shipment','accept') and x['posted'] and x['status']!='cancel')
 def present(c,d,full=False,reserve_totals=None):
  if reserve_totals is None and d['kind']=='order':
   _,by_order=warehouse_state(documents(c))
   reserve_totals={d['id']:sum(n for (order,_),n in by_order.items() if order==d['id'])}
  r={**d,'paid':pay_for(c,d),'shipped':ship_for(c,d),'reserved_qty':(reserve_totals or {}).get(d['id'],0)}
- if full:r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
+ if full:
+  r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
+  r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
 def make(c,p):
  kind=dockind(p); old=get(c,parse_id(p['id'])) if p.get('id') else None
@@ -164,31 +175,37 @@ def make(c,p):
  if parent and (kind not in CHILD.get(basis['kind'],set()) or basis['status']=='cancel'):raise Bad('Нельзя создать этот документ из выбранного основания.')
  h=settings(c)
  org=txt(p,'organization') or h['organization']; wh=txt(p,'warehouse') or h['warehouse']
- if kind!='receipt' and not p.get('client'):raise Bad('Выберите контрагента.')
- client=None if kind=='receipt' else parse_id(p['client'])
+ if kind not in INTERNAL and not p.get('client'):raise Bad('Выберите контрагента.')
+ client=None if kind in INTERNAL else parse_id(p['client'])
  if client and not c.execute('select 1 from clients where id=?',(client,)).fetchone():raise Bad('Выберите контрагента.')
  if basis and (client,org,wh)!=(basis['client'],basis['organization'],basis['warehouse']):raise Bad('Стороны и склад должны совпадать с документом-основанием.')
  date=valid_date(txt(p,'date'),True); due=valid_date(txt(p,'due'))
  status=txt(p,'status') or 'new'
  if status not in STATUS:raise Bad('Неизвестный статус.')
  posted=p.get('posted') is True
- if kind=='shipment' and basis and not basis['posted']:raise Bad('Сначала проведите основание.')
+ if kind=='supplier_return' and not basis:raise Bad('Создайте возврат из приёмки.')
+ if kind in ('accept','supplier_return','shipment') and basis and not basis['posted']:raise Bad('Сначала проведите основание.')
  if kind=='return' and (not basis or not basis['posted']):raise Bad('Создайте возврат из проведённой отгрузки.')
- if kind=='payment' and not basis:raise Bad('Создайте оплату из заказа, счёта или отгрузки.')
+ if kind in PAYMENTS and not basis:raise Bad('Создайте оплату из документа-основания.')
  saved_parent_org=((basis or {}).get('invoice_snapshot') or (basis or {}).get('shipment_snapshot') or {}).get('org',{})
  saved_old_org=((old or {}).get('invoice_snapshot') or (old or {}).get('shipment_snapshot') or {}).get('org',{})
  default_mode=vat_mode(old,saved_old_org) if old else vat_mode(basis,saved_parent_org) if basis else h.get('vat_default', (h.get('requisites',{}).get('invoice_vat_status') or '') if org==h['organization'] else '')
  mode=p.get('vat_mode',default_mode) if kind in VAT_KINDS else ''
  if mode not in MODES:raise Bad('Укажите допустимый режим НДС.')
  inherited_mode=vat_mode(basis,saved_parent_org) if basis else ''
- tax_locked=kind=='return' or (kind=='shipment' and bool(inherited_mode))
+ tax_locked=kind in ('return','supplier_return') or (kind in ('shipment','accept') and bool(inherited_mode))
  if tax_locked and mode!=inherited_mode:raise Bad('Режим НДС должен совпадать с основанием.')
  lines=[]; total=0
- if kind=='payment':
+ if kind in PAYMENTS:
   total=positive(p.get('amount',''),100,zero=False)
-  existing=sum(x['total'] for x in descendants(c,basis['id']) if x['id']!=(old or {}).get('id') and x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+  existing=sum(x['total'] for x in descendants(c,basis['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
   root=ancestors(c,basis)
-  root_paid=sum(x['total'] for x in descendants(c,root['id']) if x['id']!=(old or {}).get('id') and x['kind']=='payment' and x['posted'] and x['status']!='cancel')
+  root_paid=sum(x['total'] for x in descendants(c,root['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
+  limit=basis
+  while limit.get('parent'):
+   limit=get(c,limit['parent'])
+   used=sum(x['total'] for x in descendants(c,limit['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
+   if posted and status!='cancel' and total+used>limit['total']:raise Bad('Сумма превышает остаток по основанию.')
   if posted and status!='cancel' and (total+existing>basis['total'] or total+root_paid>root['total']):raise Bad('Сумма превышает остаток по основанию. Учёт аванса ещё не реализован.')
  else:
   items=p.get('items')
@@ -209,14 +226,14 @@ def make(c,p):
    rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
    lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
    if kind in VAT_KINDS:lines[-1].update(vat_rate=rate,net=net,vat=vat)
-   if tax_locked and (kind=='return' or mode in ('added','included')) and not any((old_line['product'],old_line['price'],old_line['discount'],old_line.get('vat_rate',''))==(pid,price,disc,rate) for old_line in basis['items']):
+   if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and not any((old_line['product'],old_line['price'],old_line['discount'],old_line.get('vat_rate',''))==(pid,price,disc,rate) for old_line in basis['items']):
     raise Bad('Цена, скидка и ставка НДС должны совпадать со строкой основания.')
    if kind=='shipment':
     z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
     for key in ('per_package','packages','gross_mass'):
      z[key]=None if a.get(key) in (None,'') else positive(a[key],1000)
 
-  if tax_locked and (kind=='return' or mode in ('added','included')) and posted and status!='cancel':
+  if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and posted and status!='cancel':
    def terms_qty(items):
     counts={}
     for x in items:
@@ -241,13 +258,18 @@ def make(c,p):
      if x['kind']=='shipment' and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
       for pid,q in quantities(x['items']).items():already_invoice[pid]=already_invoice.get(pid,0)+q
     if any(q+already_invoice.get(pid,0)>cap.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает остаток по счёту.')
+  if kind in ('accept','supplier_return') and basis and posted and status!='cancel':
+   for ref in {basis['id'],ancestors(c,basis)['id']} if kind=='accept' else {basis['id']}:
+    cap=quantities(get(c,ref)['items'])
+    other=[a for x in descendants(c,ref) if x['kind']==kind and x['posted'] and x['status']!='cancel' and x['id']!=(old or {}).get('id') for a in x['items']]
+    if any(n>cap.get(pid,0) for pid,n in quantities(lines+other).items()):raise Bad('Количество превышает остаток по основанию.')
  if has_child:
   def contract_signature(ls):return [tuple(x.get(k,'') for k in ('product','qty','price','discount','vat_rate')) for x in ls]
   if mode!=default_mode:raise Bad('Режим НДС основания со связанными документами менять нельзя.')
   if (client,org,wh,status,posted,contract_signature(lines))!=(old['client'],old['organization'],old['warehouse'],old['status'],old['posted'],contract_signature(old['items'])):
    raise Bad('У заказа уже есть связанные документы. Можно менять резерв, даты, адрес и комментарий, но не стороны, склад, статус или позиции.')
   lines=[dict(before,reserve_qty=after['reserve_qty']) for before,after in zip(old['items'],lines)]
- if kind=='shipment' and posted and status!='cancel' and h.get('protect_reserve'):
+ if MOVEMENTS.get(kind)==-1 and posted and status!='cancel' and h.get('protect_reserve'):
   reserved,owned=warehouse_state(documents(c));physical=stock(c)
   rid=ancestors(c,basis)['id'] if basis else None
   previous=quantities(old['items']) if old and old['posted'] and old['status']!='cancel' else {}
@@ -260,6 +282,18 @@ def make(c,p):
   c.execute('insert into seq values(?,1) on conflict(kind) do update set n=n+1',(kind,))
   num=c.execute('select n from seq where kind=?',(kind,)).fetchone()[0]
  body=dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines)
+ if old and c.execute('select 1 from deals where source=?',(old['id'],)).fetchone():
+  if (client,org,lines,mode,status=='cancel')!=(old['client'],old['organization'],old['items'],old.get('vat_mode',''),False):
+   raise Bad('Стороны и позиции зафиксированы в договоре. Изменения не сохранены.')
+ if kind=='transfer':
+  target=txt(p,'target')
+  if not target or target.casefold()==wh.casefold():raise Bad('Укажите другой склад для приёмки.')
+  body['target']=target
+ if kind in PAYMENTS:body.update(incoming_no=txt(p,'incoming_no'),purpose=txt(p,'purpose',500))
+ if kind in ('order','invoice','shipment','return'):
+  body.update(project=txt(p,'project'),channel=txt(p,'channel'),address_note=txt(p,'address_note',450),external_code=txt(p,'external_code'))
+ if kind=='order':
+  body['order_snapshot']=(old.get('order_snapshot') if old and (org,client)==(old['organization'],old['client']) else None) or invoice_snapshot(c,dict(organization=org,client=client))
  if kind in VAT_KINDS:body['vat_mode']=mode
  if kind=='invoice':
   v=p.get('consignee',old.get('consignee') if old else None)
@@ -286,7 +320,8 @@ def make(c,p):
   c.execute('update docs set client=?,organization=?,warehouse=?,body=?,total=?,rev=rev+1 where id=?',(client,org,wh,body,total,old['id']));id=old['id']
  else:
   id=c.execute('insert into docs(kind,num,parent,client,organization,warehouse,body,total) values(?,?,?,?,?,?,?,?)',(kind,num,parent,client,org,wh,body,total)).lastrowid
- if (old or posted) and kind in {'shipment','receipt','return'} and not h['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Не хватает товара на складе. Документ не сохранён.')
+ if (old or posted) and kind in MOVEMENTS and not h['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Не хватает товара на складе. Документ не сохранён.')
+ workflow.history(c,id,('Изменён документ' if old else 'Создан документ')+(' · проведён' if posted and status!='cancel' else ' · без проведения'))
  return present(c,get(c,id),True)
 def update_invoice_snapshot(c,p):
  ident=parse_id(p.get('id')); rec=get(c,ident)
@@ -334,20 +369,30 @@ def order_export(c,d):
  from order_print import order_workbook
  if d['kind']!='order':raise Bad('Этот бланк предназначен для заказа покупателя.')
  client=c.execute('select name from clients where id=?',(d['client'],)).fetchone()
- return order_workbook(d,client[0] if client else '',workbook)
+ return order_workbook(d,d.get('order_snapshot',{}).get('payer',{}).get('name') or (client[0] if client else ''),workbook)
+def with_contract(c,d,parties):
+ current=d
+ while current:
+  row=c.execute('select * from deals where source=?',(current['id'],)).fetchone()
+  if row:
+   v=decoded(row)
+   ref='Договор № '+v['number']+' от '+'.'.join(reversed(v['date'].split('-')))
+   return dict(parties,basis=' · '.join(filter(None,[parties.get('basis'),ref])),contract=ref)
+  current=get(c,current['parent']) if current.get('parent') else None
+ return parties
 def invoice_export(c,d):
  if d['kind']!='invoice':raise Bad('Этот бланк предназначен для счёта покупателю.')
- return invoice_workbook(d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee')),workbook)
+ return invoice_workbook(d,with_contract(c,d,d.get('invoice_snapshot') or d.get('order_snapshot') or invoice_snapshot(c,d,d.get('consignee'))),workbook)
 def specification_export(c,d):
  if d['kind'] not in ('order','invoice'):raise Bad('Спецификация доступна для заказа или счёта.')
- return specification_workbook(d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee')),workbook)
-def waybill_export(c,d):
+ return specification_workbook(d,with_contract(c,d,d.get('invoice_snapshot') or d.get('order_snapshot') or invoice_snapshot(c,d,d.get('consignee'))),workbook)
+def waybill_export(c,d,portrait=False):
  if d['kind']!='shipment':raise Bad('ТОРГ-12 формируется из отгрузки.')
  if not d['posted'] or d['status']=='cancel':raise Bad('Проведите отгрузку перед выгрузкой ТОРГ-12.')
- return waybill_workbook(d,d.get('shipment_snapshot') or shipment_snapshot(c,d),workbook)
+ return waybill_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,portrait)
 def upd_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':raise Bad('Проект УПД можно выгрузить только из проведённой отгрузки.')
- return upd_workbook(d,d.get('shipment_snapshot') or shipment_snapshot(c,d),workbook)
+ return upd_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -386,6 +431,9 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/deals':r=workflow.deal(app,c,p)
+       elif path=='/api/tasks':r=workflow.task(app,c,p)
+       elif path=='/api/orders':r=workflow.update_orders(app,c,p)
        elif path=='/api/invoice-requisites':r=update_invoice_snapshot(c,p)
        elif path=='/api/catalog':
         name=txt(p,'name')
@@ -420,9 +468,19 @@ def main():
        else:return self.result({'error':'Не найдено.'},404)
       return self.result(r)
      if path=='/api/data':
-      c.execute('begin');h=settings(c);rows=documents(c);_,by_order=warehouse_state(rows);totals={}
+      c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
+      phys=stock(c,rows)
+      stores={h['warehouse']}|{x['warehouse'] for x in rows}|{x['target'] for x in rows if x.get('target')}
+      balances={w:balances_for(c,w,cached=(phys,(reserved,by_order))) for w in stores}
+      byid={d['id']:d for d in rows}
+      for d in rows:
+       d.update(paid=d['total'] if d['kind'] in PAYMENTS and d['posted'] and d['status']!='cancel' else 0,
+                shipped=d['total'] if d['kind'] in ('shipment','accept') and d['posted'] and d['status']!='cancel' else 0)
+      for d in rows:
+       if d['parent']:
+        for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,catalog=balances_for(c,h['warehouse']),clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[present(c,x,reserve_totals=totals) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -435,6 +493,15 @@ def main():
      if path.startswith('/api/docs/'):
       c.execute('begin')
       parts=path.split('/'); d=get(c,parse_id(parts[3]))
+      if len(parts)==5 and parts[4]=='contract-xlsx':
+       return self.send(workflow.contract_book(app,c,d['id']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="contract-{d["id"]}.xlsx"'})
+      if len(parts)==5 and parts[4]=='portrait-xlsx':
+       return self.send(waybill_export(c,d,True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="torg12-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4].startswith('print-'):
+       reports={'order':order_export,'invoice':invoice_export,'spec':specification_export,'waybill':lambda c,d:waybill_export(c,d,True),'upd':upd_export,'contract':lambda c,d:workflow.contract_book(app,c,d['id'])}
+       name=parts[4][6:]
+       if name not in reports:raise Bad('Нет печатной формы.')
+       return self.result(workflow.print_grid(reports[name](c,d)))
       if len(parts)==4:return self.result(present(c,d,True))
       if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='order-xlsx':

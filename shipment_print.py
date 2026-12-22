@@ -24,6 +24,7 @@ def specification_workbook(d,parties,base):
  row(28,[('A',f'СПЕЦИФИКАЦИЯ к документу № {d["num"]:05} от {dt(d)}',2,'J')])
  row(24,[('A','Поставщик: '+describe(dict(parties['org'],name=d['organization'])),1,'J')])
  row(31,[('A','Покупатель: '+describe(parties['payer']),0,'J')])
+ if parties.get('contract'):row(28,[('A',parties['contract'],1,'J')])
  row(11)
  hdr=len(rows)+1
  row(23,[('A','№',3,None),('B','Наименование',3,'E'),('F','Артикул',3,None),('G','Цена',3,None),('H','Количество',3,None),('I','Ед. изм.',3,None),('J','Сумма',3,None)])
@@ -38,7 +39,7 @@ def specification_workbook(d,parties,base):
  row(23,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
  return styled_workbook(rows,merges,(5,7,23,9,10,13,11,11,9,14),hdr,'Спецификация',base)
 
-def waybill_workbook(d,p,base):
+def waybill_workbook(d,p,base,portrait=False):
  rows,merges,row=sheet_builder(); meta=d.get('shipping',{})
  org=dict(p['org'],name=d['organization']); payer=p['payer'];con=p['consignee']
  sum_net,sum_tax,_=printable_totals(d,org)
@@ -87,4 +88,4 @@ def waybill_workbook(d,p,base):
   ('Главный бухгалтер: '+(org.get('accountant') or '___________________'),'Груз получил: '+(meta.get('received_by') or '___________________')),
   ('Отпуск груза произвёл: '+(meta.get('released_by') or '___________________'),'Подпись и дата: ___________________')]:
   row(25,[('A',left,0,'H'),('I',right,0,'O')])
- return styled_workbook(rows,merges,(5,36,13,7,8,12,8,8,10,12,13,13,11,12,14),hdr,'ТОРГ-12',base,landscape=True,last='O')
+ return styled_workbook(rows,merges,(5,36,13,7,8,12,8,8,10,12,13,13,11,12,14),hdr,'ТОРГ-12',base,landscape=not portrait,last='O')

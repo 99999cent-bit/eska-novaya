@@ -1,3 +1,4 @@
+import os
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import io,json,shutil,subprocess,sys
@@ -52,8 +53,8 @@ with TemporaryDirectory() as td0:
     dims=next(x for x in info.splitlines() if x.startswith('Page size:')).split(':')[1].split()
     assert abs(float(dims[0])-842)<2 and abs(float(dims[2])-595)<2
    with sync_playwright() as pw:
-    exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
-    b=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+    exe=os.environ.get('CHROMIUM') or None
+    b=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
     page=b.new_page(viewport={'width':393,'height':852},has_touch=True,is_mobile=True,accept_downloads=True)
     page.goto((ROOT/'docs/index.html').as_uri())
     page.get_by_role('button',name='Отгрузки',exact=True).tap()

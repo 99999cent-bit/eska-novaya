@@ -1,3 +1,4 @@
+import os
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import base64, io, json, shutil, subprocess, sys
@@ -58,8 +59,8 @@ def run():
      pdftext=subprocess.check_output(['pdftotext','-layout',str(path/'invoice.pdf'),'-'],text=True)
      assert 'Тестовый банк' in pdftext and 'Тестовый бухгалтер' in pdftext
     with sync_playwright() as pw:
-     exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
-     br=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+     exe=os.environ.get('CHROMIUM') or None
+     br=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
      browser=br.new_page(viewport=dict(width=390,height=844),has_touch=True,is_mobile=True,accept_downloads=True)
      browser.goto(root)
      browser.get_by_role('button',name='Моя компания',exact=True).click()

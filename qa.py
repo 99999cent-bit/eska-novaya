@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 import tempfile,subprocess,sys,urllib.request as ur,urllib.error as ue,json,io
 from openpyxl import load_workbook
 from playwright.sync_api import sync_playwright,expect
 ROOT=Path(__file__).parent
-exe=ROOT.parent/'eska-chromium-work/usr/lib/chromium/chromium-headless-shell'
+exe=os.environ.get('CHROMIUM') or None
 with tempfile.TemporaryDirectory() as td:
  path=Path(td)/'isolated-new.sqlite'
  def start():
@@ -17,7 +18,7 @@ with tempfile.TemporaryDirectory() as td:
  try:
   assert req('api/data')['docs']==[]
   with sync_playwright() as pw:
-   br=pw.chromium.launch(executable_path=str(exe),args=['--no-sandbox'])
+   br=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
    p=br.new_page(viewport={'width':1180,'height':800},locale='ru-RU',accept_downloads=True)
    p.set_default_timeout(6500); errors=[];p.on('pageerror',lambda e: errors.append(str(e)))
    p.goto(url)

@@ -3,3 +3,52 @@
 @media(max-width:480px){.fields input,.fields select,.fields textarea{font-size:16px}.top .navbutton{min-width:62px;padding:6px 9px}.top{min-height:55px}.menu .dropdown{left:0}.bar{gap:5px}}
 @page{size:A4 portrait;margin:14mm}@media print{body>header,#main,#toast{display:none!important}#paper{display:block;color:#111;font:12pt Arial,sans-serif}#paper table{width:100%;border-collapse:collapse}#paper td,#paper th{border:1px solid #777;padding:4px}#paper h1{font-size:18pt}}
 #picker{width:min(920px,95vw);max-height:88vh;overflow:auto;border:1px solid #b5c5ce;border-radius:6px;padding:14px;color:var(--ink)}#picker::backdrop{background:#15273755}#picker h2{margin:0}#picker .scroll{max-height:55vh;border:1px solid var(--border)}#picker thead{position:sticky;top:0;z-index:1}#picker td input{width:85px}#pick-search{width:min(320px,100%)}.pick-footer{margin:10px 0 0}
+#editbox{width:min(560px,94vw);padding:20px 24px;border:1px solid #aebeca;border-radius:6px;color:var(--ink);box-shadow:0 12px 45px #132f4440}
+#editbox::backdrop{background:#10283970}
+#editbox label{display:grid;gap:6px;margin:12px 0}
+#editbox .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#editbox h2{margin:0 0 16px;font-size:20px}
+#editbox [role=alert],.late td{color:#ac3227}
+#editbox textarea{width:100%;resize:vertical}
+.done td{color:#567025;background:#f6faf1}
+button.chosen{color:white;background:#236d95;border-color:#1e6389}
+.sort{padding:0;border:0;background:none;font-weight:600;min-height:20px;color:#425969}
+.batch,.timeline p{padding:10px 12px;background:#eef5fb}
+.journal tr[data-doc]{cursor:pointer}
+.journal .selected td{background:#e2f1fc}
+.journal tfoot td{font-weight:bold;background:#f3f5f7;border-top:2px solid #cad6dd}
+.journal td.money{font-variant-numeric:tabular-nums}
+.journal .tag{border-radius:3px;padding:4px 7px;background:#e2edf7;color:#19577e;white-space:nowrap}
+.tag.confirmed,.tag.assembled{background:#fcf1cf;color:#835910}
+.tag.shipped,.tag.delivered{background:#dff0da;color:#366b26}
+.tag.cancel,.tag.returned{background:#fbe2df;color:#963123}
+.board{display:flex;gap:10px;overflow:auto;min-height:56vh}
+.board section{background:#f1f4f6;flex:1 0 210px;border-top:3px solid #6f9fc0;padding:0 9px 16px}
+.board [data-stage=confirmed],.board [data-stage=assembled]{border-color:#e4b043}
+.board [data-stage=shipped],.board [data-stage=delivered]{border-color:#79ac58}
+.board [data-stage=cancel],.board [data-stage=returned]{border-color:#dc837b}
+.board h2{display:flex;justify-content:space-between;font-size:14px}
+.board p{margin:0 0 12px}
+[data-order]{padding:6px 10px 11px;background:white;border-radius:4px;box-shadow:0 1px 3px #26405522;border:1px solid #d5dfe6;margin:6px 0;cursor:grab;overflow-wrap:anywhere}
+[data-order]>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
+[data-order] small{display:block;color:#546a7a;margin-top:8px;font-size:12px}
+.cal{min-width:920px;border:solid #d2dce3;border-width:1px 0 0 1px}
+.cal>div{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.cal section,.cal i,.cal>div>strong{padding:8px;border:solid #d2dce3;border-width:0 1px 1px 0}
+.cal section{min-height:76px;background:#fbfcfd}
+.cal section.today{background:#e5f3ff}
+#task-form input{width:min(260px,70vw)}
+.filters select,.filters input{max-width:min(235px,75vw)}
+@media(max-width:700px){.menu[open] .dropdown{position:fixed;top:24vh;left:4vw;width:92vw;max-height:62vh;overflow:auto;z-index:30}.fields>*{min-width:0}.bar input{max-width:100%}#editbox{padding:14px}.bar .spacer{display:none}.bar h1{width:100%;margin-bottom:5px}}
+@media print{
+ #paper .excel-paper{font:10pt Arial,sans-serif;table-layout:fixed;width:100%;border-collapse:collapse}
+ #paper .excel-paper.narrow{font-size:7.5pt}
+ #paper .excel-paper tr{break-inside:avoid}
+ #paper .excel-paper td{border:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:3pt 1pt}
+ #paper .excel-paper .s1,#paper .excel-paper .s2,#paper .excel-paper .s8,#paper .excel-paper .s9{font-weight:bold}
+ #paper .excel-paper .s2{font-size:14pt}
+ #paper .excel-paper :is(.s3,.s4,.s5,.s6,.s7,.s8,.s9){border:0.6pt solid #545454}
+ #paper .excel-paper :is(.s3,.s4){text-align:center}
+ #paper .excel-paper :is(.s6,.s7,.s8,.s9){text-align:right}
+ #paper .excel-paper .s3{font-weight:bold;background:#eee}
+}

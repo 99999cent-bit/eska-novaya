@@ -1,7 +1,7 @@
 """Line-level VAT arithmetic. All output amounts are integer kopecks."""
 MODES = ('', 'without', 'included', 'added')
 RATES = ('without', '0', '5', '7', '10', '20', '22')
-KINDS = ('order', 'invoice', 'shipment', 'return')
+KINDS = ('purchase','supplier_invoice','accept','supplier_return','order', 'invoice', 'shipment', 'return')
 
 def round_ratio(num, den):
     return (2*num + den)//(2*den)
