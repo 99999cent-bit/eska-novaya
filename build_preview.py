@@ -36,7 +36,7 @@ def model():
   grids={}
   for d in rows:
    for name,export in dict(order=s.order_export,invoice=s.invoice_export,spec=s.specification_export,waybill=s.waybill_export,upd=s.upd_export,contract=lambda c,d:workflow.contract_book(s,c,d['id'])).items():
-    try:grids[str(d['id'])+'/print-'+name]=workflow.print_grid(export(c,d))
+    try:grids[str(d['id'])+'/print-'+name]=workflow.print_grid(s.waybill_export(c,d,True) if name=='waybill' else export(c,d))
     except s.Bad:pass
 
   return dict(grids=grids,contracts={order['id']:base64.b64encode(workflow.contract_book(s,c,order['id'])).decode()},portraits={shipment['id']:base64.b64encode(s.waybill_export(c,shipment,True)).decode()},upds={x['id']:base64.b64encode(s.upd_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},specs={x['id']:base64.b64encode(s.specification_export(c,x)).decode() for x in rows if x['kind'] in ('order','invoice')},waybills={x['id']:base64.b64encode(s.waybill_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},invoices={x['id']:base64.b64encode(s.invoice_export(c,x)).decode() for x in rows if x['kind']=='invoice'},forms={x['id']:base64.b64encode(s.order_export(c,x)).decode() for x in rows if x['kind']=='order'},state=dict(settings=h,deals=workflow.deals(s,c),tasks=[dict(x) for x in c.execute('select * from tasks')],catalog=s.balances_for(c,h['warehouse']),clients=[s.client_record(c,x[0]) for x in c.execute('select id from clients')],docs=[s.present(c,x) for x in rows],titles=s.TITLES,child={k:sorted(v) for k,v in s.CHILD.items()}), docs={x['id']:s.present(c,x,True) for x in rows}, xlsx={x['id']:base64.b64encode(s.workbook(s.export_rows(c,x))).decode() for x in rows})

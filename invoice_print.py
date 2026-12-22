@@ -60,5 +60,5 @@ def invoice_workbook(d, parties, base_workbook):
     row(12)
     row(24,[('A','Руководитель: __________________',0,'F'),('G',org.get('director',''),0,'J')])
     row(24,[('A','Главный бухгалтер: _______________',0,'F'),('G',org.get('accountant',''),0,'J')])
-    widths=(6,10,15,7,9,10,12,10,11,14)
+    widths=(6,15,10,7,9,10,12,10,11,14)
     return styled_workbook(rows,merged,widths,hdr,'Счёт',base_workbook)

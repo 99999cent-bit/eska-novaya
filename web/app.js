@@ -10,7 +10,7 @@ const groups={
  'Продажи':[['order','Заказы покупателей'],['invoice','Счета покупателям'],['shipment','Отгрузки'],['return','Возвраты покупателей']],
  'Товары':[['catalog','Товары и услуги']], 'CRM':[['clients','Контрагенты'],['contracts','Договоры'],['tasks','Задачи']], 'Склад':[['receipt','Оприходования'],['writeoff','Списания'],['transfer','Перемещения'],['stock','Остатки'],['turnover','Обороты']],
  'Закупки':[['purchase','Заказы поставщикам'],['supplier_invoice','Счета поставщиков'],['accept','Приёмки'],['supplier_return','Возвраты поставщикам']],
- 'Деньги':[['payment','Платежи'],['outgoing','Исходящие платежи'],['cash','Движение денежных средств'],['balances','Взаиморасчёты']], 'Моя компания':[['settings','Настройки компании']]
+ 'Деньги':[['payment','Платежи'],['outgoing','Исходящие платежи'],['cash','Движение денежных средств'],['balances','Взаиморасчёты']], 'Моя компания':[['settings','Настройки компании'],['layouts','Печатные формы']]
 };
 const companyReq=[['inn','ИНН',12],['kpp','КПП',9],['legal_address','Юридический адрес'],['bank_name','Банк'],['bank_bik','БИК',9],['bank_corr','Корреспондентский счёт',20],['bank_account','Расчётный счёт',20],['director','Руководитель'],['accountant','Главный бухгалтер']];
 const shipmentFields=[['division','Подразделение'],['carrier_notes','Транспортная накладная (номер и дата)'],['basis_override','Основание для печати'],['shipper_override','Грузоотправитель (если отличается)'],['buyer_receiver_override','Грузополучатель (если отличается)'],['seller_okpo','ОКПО поставщика'],['payer_okpo','ОКПО плательщика'],['receiver_okpo','ОКПО грузополучателя'],['released_by','Отпуск груза произвёл'],['accepted_by','Груз принял'],['received_by','Груз получил'],['authority','Доверенность'],['attachments','Приложения']];
@@ -108,6 +108,7 @@ function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amou
 async function openDoc(id){
  if(!guard())return;
  const rec=await api('/api/docs/'+Number(id));
+ if(rec.kind!==section){criteria={};filtersOn=false;query='';selection.clear();sortKey='date';sign=-1}
  openedPage=section;section=rec.kind;
  active=Object.keys(groups).find(k=>groups[k].some(x=>x[0]===section))||active;
  draft=fromSaved(rec);snapshot=JSON.stringify(draft);detail='items';err='';render();
@@ -415,7 +416,7 @@ function doc(){
  const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a><a class="btn" href="/api/docs/'+d.id+'/portrait-xlsx" download data-saved-export>ТОРГ-12 · книжная A4</a>':'';
  const updPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/upd-xlsx" download data-saved-export>УПД · проект Excel</a>':'';
  const extraPrint=(deal?btn('print-deal','Печатать договор','','data-id="'+deal.source+'"'):'')+(specPrint?btn('print-spec','Печатать спецификацию'):'')+(updPrint?btn('print-upd','Печатать проект УПД'):'');
- const printMenu=(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const printMenu=customPrint(d)+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -460,13 +461,32 @@ function directory(){
  list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
 }
+function layouts(){
+ const info=db.layoutInfo||{fixed:[],line:[],templates:[]};
+ if(!db.layoutInfo)return '<h1>Печатные формы</h1><p>Загрузка макетов доступна в локальной сборке.</p>';
+ const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
+ return '<div class="bar"><h1>Печатные формы</h1><a class="btn" href="/api/layout-example" download>Скачать образец XLSX</a></div>'+
+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(db.titles),'order')+'</select></label>'+
+ '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 26 столбцов и 400 строк, файл до 700 КБ. Используйте текст и горизонтальные объединения. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div><p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div></details>'+
+ simpleTable(['Вид документа','Шаблон','Исходный файл','Доступность в меню печати'],info.templates.map(t=>[esc(db.titles[t.kind]),esc(t.title),'<a href="/api/layouts/'+t.id+'" download>Скачать</a>',btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
+}
+const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
+async function uploadLayout(form){
+ const obj=Object.fromEntries(new FormData(form));
+ if(obj.file.size>700000)throw Error('Размер шаблона превышает 700 КБ');
+ const bytes=new Uint8Array(await obj.file.arrayBuffer());let str='';
+ for(let i=0;i<bytes.length;i+=16000)str+=String.fromCharCode(...bytes.subarray(i,i+16000));
+ await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice('Шаблон добавлен в меню печати');
+}
+
 function settings(){
  const h=db.settings;
  return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для новых продаж<select name="vat_default">'+opt(vatModes,h.vat_default??h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Ставка выбирается отдельно в каждой строке. Старые документы не пересчитываются.</p><button class="primary">Сохранить настройки</button></form>';
 }
 function render(){
  header();
- main.innerHTML=(err?'<div class="error" role="alert">'+esc(err)+'</div>':'')+(draft?doc():db.titles[section]?listDocs():['stock','turnover'].includes(section)?stockPage():section==='contracts'?contracts():section==='tasks'?tasksPage():['cash','balances'].includes(section)?balancePage():['catalog','clients'].includes(section)?directory():section==='settings'?settings():'<h1>'+esc(active)+'</h1><p class="info">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');
+ main.innerHTML=(err?'<div class="error" role="alert">'+esc(err)+'</div>':'')+(draft?doc():db.titles[section]?listDocs():['stock','turnover'].includes(section)?stockPage():section==='contracts'?contracts():section==='tasks'?tasksPage():['cash','balances'].includes(section)?balancePage():['catalog','clients'].includes(section)?directory():section==='layouts'?layouts():section==='settings'?settings():'<h1>'+esc(active)+'</h1><p class="info">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');
 }
 function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
@@ -506,6 +526,7 @@ document.addEventListener('click',async e=>{
   else if(a==='new'){openedPage=section;draft=empty(section);snapshot=JSON.stringify(draft);detail='items';err='';render();}
   else if(a==='open')await openDoc(b.dataset.id);
   else if(a==='close')go(draft?.kind||openedPage||section);
+  else if(a==='layout-toggle'){pending=true;await api('/api/layouts',{id:b.dataset.id,rev:b.dataset.rev});await refresh();render()}
   else if(a==='mode'){view=b.dataset.view;render()}
   else if(a==='sort'){sign=sortKey===b.dataset.sort?-sign:1;sortKey=b.dataset.sort;render()}
   else if(a==='uncheck'){selection.clear();render()}
@@ -541,8 +562,7 @@ document.addEventListener('click',async e=>{
    draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Реквизиты обновлены');
   }
   else if(a==='save'){
-   pending=true;err='';b.disabled=true;const x=await api('/api/docs',draft);await refresh();
-   draft=fromSaved(x);snapshot=JSON.stringify(draft);notice('Документ сохранён');render();
+   pending=true;err='';b.disabled=true;await ensureSaved();notice('Документ сохранён');render();
   }
   else if(['print','save-print','print-deal','print-spec','print-upd'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
@@ -559,6 +579,11 @@ document.addEventListener('click',async e=>{
 });
 main.addEventListener('submit',async e=>{
  const formId=e.target.getAttribute('id');
+ if(formId==='layout-form'){
+  e.preventDefault();if(pending)return;pending=true;
+  try{await uploadLayout(e.target)}catch(ex){notice(ex.message)}finally{pending=false}
+  return;
+ }
  if(['task-form','filters'].includes(formId)){
   e.preventDefault();if(pending)return;
   const data=Object.fromEntries(new FormData(e.target));

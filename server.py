@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow
+import sys, workflow, templates
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -25,7 +25,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -198,15 +198,11 @@ def make(c,p):
  lines=[]; total=0
  if kind in PAYMENTS:
   total=positive(p.get('amount',''),100,zero=False)
-  existing=sum(x['total'] for x in descendants(c,basis['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
-  root=ancestors(c,basis)
-  root_paid=sum(x['total'] for x in descendants(c,root['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
   limit=basis
-  while limit.get('parent'):
-   limit=get(c,limit['parent'])
+  while limit and posted and status!='cancel':
    used=sum(x['total'] for x in descendants(c,limit['id']) if x['id']!=(old or {}).get('id') and x['kind'] in PAYMENTS and x['posted'] and x['status']!='cancel')
-   if posted and status!='cancel' and total+used>limit['total']:raise Bad('Сумма превышает остаток по основанию.')
-  if posted and status!='cancel' and (total+existing>basis['total'] or total+root_paid>root['total']):raise Bad('Сумма превышает остаток по основанию. Учёт аванса ещё не реализован.')
+   if total+used>limit['total']:raise Bad('Сумма превышает остаток по основанию. Учёт аванса ещё не реализован.')
+   limit=get(c,limit['parent']) if limit.get('parent') else None
  else:
   items=p.get('items')
   if not isinstance(items,list) or not 1<=len(items)<=500:raise Bad('Добавьте от 1 до 500 товарных позиций.')
@@ -266,8 +262,8 @@ def make(c,p):
  if has_child:
   def contract_signature(ls):return [tuple(x.get(k,'') for k in ('product','qty','price','discount','vat_rate')) for x in ls]
   if mode!=default_mode:raise Bad('Режим НДС основания со связанными документами менять нельзя.')
-  if (client,org,wh,status,posted,contract_signature(lines))!=(old['client'],old['organization'],old['warehouse'],old['status'],old['posted'],contract_signature(old['items'])):
-   raise Bad('У заказа уже есть связанные документы. Можно менять резерв, даты, адрес и комментарий, но не стороны, склад, статус или позиции.')
+  if status=='cancel' or (client,org,wh,posted,contract_signature(lines))!=(old['client'],old['organization'],old['warehouse'],old['posted'],contract_signature(old['items'])):
+   raise Bad('У заказа есть связанные документы. Нельзя отменить заказ, изменить проведение, стороны, склад или позиции.')
   lines=[dict(before,reserve_qty=after['reserve_qty']) for before,after in zip(old['items'],lines)]
  if MOVEMENTS.get(kind)==-1 and posted and status!='cancel' and h.get('protect_reserve'):
   reserved,owned=warehouse_state(documents(c));physical=stock(c)
@@ -283,7 +279,8 @@ def make(c,p):
   num=c.execute('select n from seq where kind=?',(kind,)).fetchone()[0]
  body=dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines)
  if old and c.execute('select 1 from deals where source=?',(old['id'],)).fetchone():
-  if (client,org,lines,mode,status=='cancel')!=(old['client'],old['organization'],old['items'],old.get('vat_mode',''),False):
+  def fixed(items):return [{k:v for k,v in x.items() if k!='reserve_qty'} for x in items]
+  if (client,org,fixed(lines),mode,status=='cancel')!=(old['client'],old['organization'],fixed(old['items']),old.get('vat_mode',''),False):
    raise Bad('Стороны и позиции зафиксированы в договоре. Изменения не сохранены.')
  if kind=='transfer':
   target=txt(p,'target')
@@ -431,6 +428,7 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/layouts':r=templates.save(app,c,p)
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
@@ -467,6 +465,13 @@ def main():
         c.execute('update app_settings set body=? where single=1',(dump(r),))
        else:return self.result({'error':'Не найдено.'},404)
       return self.result(r)
+     if path=='/api/layout-example' or path.startswith('/api/layouts/'):
+      if path=='/api/layout-example':raw=templates.example(workbook)
+      else:
+       row=c.execute('select file from templates where id=?',(parse_id(path.split('/')[-1]),)).fetchone()
+       if not row:raise Bad('Макет не найден.')
+       raw=row[0]
+      return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':'attachment; filename="eska-template.xlsx"'})
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
       phys=stock(c,rows)
@@ -480,7 +485,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=[dict(x) for x in c.execute('select id,title,kind,rev,active from templates order by id desc')]),deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -502,6 +507,9 @@ def main():
        name=parts[4][6:]
        if name not in reports:raise Bad('Нет печатной формы.')
        return self.result(workflow.print_grid(reports[name](c,d)))
+      if len(parts)==5 and parts[4].startswith('layout-'):
+       data=templates.render(app,c,d,parse_id(parts[4][7:]))
+       return self.send(data,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==4:return self.result(present(c,d,True))
       if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='order-xlsx':

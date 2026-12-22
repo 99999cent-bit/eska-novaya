@@ -66,6 +66,8 @@ def run(td):
         api('docs',doc('shipment',1,inv2))
         bad('docs',doc('shipment',1,inv))
         assert 'Д-44' in str(api('docs/%s/print-invoice'%inv['id'])['rows'])
+        grid=api("docs/%s/print-invoice"%inv["id"])
+        assert all(sum(x[1] for x in row)<=len(grid["widths"]) for row in grid["rows"])
         portrait=api('docs/%s/portrait-xlsx'%ship['id'])
         assert load_workbook(io.BytesIO(portrait)).active.page_setup.orientation=='portrait'
         (td/'portrait.xlsx').write_bytes(portrait)

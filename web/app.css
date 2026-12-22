@@ -52,3 +52,7 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .excel-paper :is(.s6,.s7,.s8,.s9){text-align:right}
  #paper .excel-paper .s3{font-weight:bold;background:#eee}
 }
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.tags code{user-select:all;padding:4px 6px;background:#fff;border:1px solid #d5dfe6;color:#19577e;border-radius:3px}
+.menu .dropdown{max-height:54vh;overflow:auto}
+.menu .dropdown a.btn{white-space:normal;overflow-wrap:anywhere}

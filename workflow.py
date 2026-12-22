@@ -126,7 +126,7 @@ def update_orders(s,c,p):
         d=s.get(c,s.parse_id(entry.get('id')))
         if d['kind']!='order' or d['rev']!=entry.get('rev'):raise s.Bad('Заказ изменён. Обновите список.')
         if status:
-            if status=='cancel' and len(s.descendants(c,d['id']))>1:raise s.Bad('Нельзя отменить заказ со связанными документами.')
+            if status=='cancel' and (len(s.descendants(c,d['id']))>1 or c.execute('select 1 from deals where source=?',(d['id'],)).fetchone()):raise s.Bad('Нельзя отменить заказ со связанными документами.')
             d['status']=status
         if 'due' in p:d['due']=s.valid_date(s.txt(p,'due'))
         c.execute('update docs set body=json_set(body,\'$.status\',?,\'$.due\',?),rev=rev+1 where id=?',(d['status'],d['due'],d['id']))
@@ -138,7 +138,6 @@ def print_grid(data):
     from io import BytesIO
     from zipfile import ZipFile
     from xml.etree import ElementTree as tree
-    import re
     with ZipFile(BytesIO(data)) as z:
         page=tree.fromstring(z.read('xl/worksheets/sheet1.xml'))
     ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
@@ -156,6 +155,7 @@ def print_grid(data):
         for cell in row:
             ref=cell.get('r')
             start=col(ref)
+            if start<offset:continue  # styled empty cells covered by a merge
             if start>offset:cells.append([0,start-offset,''])
             style=int(cell.get('s','0'))
             value=cell.findtext(ns+'v')
@@ -165,4 +165,4 @@ def print_grid(data):
             cells.append([style,spans.get(ref,1),value])
             offset=start+spans.get(ref,1)
         rows.append(cells)
-    return dict(rows=rows,widths=[round(x*100/sum(widths)) for x in widths])
+    return dict(rows=rows,widths=[round(x*100/sum(widths),2) for x in widths])
