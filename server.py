@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory
+import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -26,7 +26,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -329,6 +329,7 @@ def make(c,p):
   body['upd']=fields
   same=old and (org,client)==(old['organization'],old['client'])
   body['shipment_snapshot']=(old.get('shipment_snapshot') if same else None) or shipment_snapshot(c,dict(organization=org,client=client,parent=parent))
+ body['custom_values']=template_tags.document_values(app,c,kind,p,old)
  body=dump(body)
  if old:
   c.execute('update docs set client=?,organization=?,warehouse=?,body=?,total=?,rev=rev+1 where id=?',(client,org,wh,body,total,old['id']));id=old['id']
@@ -477,6 +478,7 @@ def main():
        elif path=='/api/import-preview':r=import_export.preview(app,c,p)
        elif path=='/api/import-apply':r=import_export.apply(app,c,p)
        elif path=='/api/layouts':r=templates.save(app,c,p)
+       elif path=='/api/template-tags':r=template_tags.create(app,c,p)
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
@@ -517,6 +519,10 @@ def main():
       kind=path.split('/')[-1]
       raw=import_export.example(app,kind) if path.startswith('/api/import-example/') else import_export.export(app,c,kind)
       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{kind}.xlsx"'})
+     if path.startswith('/api/layout-example-ms/'):
+      kind=path.rsplit('/',1)[1]
+      if kind not in TITLES:raise Bad('Неизвестный вид документа.')
+      return self.send(templates.jxls_example(workbook,kind),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-jxls-{kind}.xlsx"'})
      if path=='/api/layout-example' or path.startswith(('/api/layouts/','/api/layout-example/')):
       filename='eska-template'
       if path=='/api/layout-example':raw=templates.example(workbook)
@@ -562,7 +568,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

@@ -101,7 +101,7 @@ function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
    const key=lineKey(i),rest=used[key]||0, val=Math.max(0,Math.min(i.qty-rest,used.caps?.[i.product]??Infinity));used[key]=Math.max(0,rest-i.qty);if(used.caps)used.caps[i.product]-=val;
    return {product:i.product,qty:String(val/1000),price:String(i.price/100),discount:String(i.discount/100),name:catalog.get(i.product)?.name||i.name,vat_rate:i.vat_rate||''};
  }).filter(x=>Number(x.qty)>0);
- return {kind,parent:p?.id||null,client:p?.client||'',organization:p?.organization||db.settings.organization,warehouse:p?.warehouse||db.settings.warehouse,
+ return {kind,custom_values:Object.fromEntries((db.layoutInfo?.tags?.[kind]?.custom||[]).map(f=>[String(f.id),f.default_value])),parent:p?.id||null,client:p?.client||'',organization:p?.organization||db.settings.organization,warehouse:p?.warehouse||db.settings.warehouse,
    vat_mode:vatKinds.includes(kind)?(p?savedVat(p):db.settings.vat_default??db.settings.requisites?.invoice_vat_status??''):'',
    project:p?.project||'',channel:p?.channel||'',address_note:p?.address_note||'',comment:p?.comment||'',address:p?.address||'',date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
    amount:isPayment(kind)&&p?(Math.max(0,Math.min(...saleChain(p).map(x=>x.total-x.paid)))/100).toFixed(2):''};
@@ -865,7 +865,7 @@ function doc(){
  (k==='invoice'?label('Грузополучатель','<select data-key="consignee" aria-label="Грузополучатель">'+opt([['','Совпадает с плательщиком'],...db.clients.map(x=>[x.id,x.name])],d.consignee)+'</select>'):'')+
  (!internal.includes(k)&&!d.parent?btn('inline','+ Контрагент','plain','data-type="clients"'):'')+
  (['order','purchase','invoice','supplier_invoice'].includes(k)?label(k==='order'?'План. дата отгрузки':k==='purchase'?'План. дата приёмки':'Срок оплаты',inField('due','date')):'')+
- label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+
+ label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
  (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
@@ -981,6 +981,39 @@ main.addEventListener('drop',e=>{
   moveLayout(Number(e.dataTransfer.getData('text/eska-layout')),Number(item.dataset.layoutPos));
  }
 });
+function tagInput(type,value='',attrs=''){
+ const val=esc(value);
+ if(type==='boolean')return '<select '+attrs+'>'+opt([['','Не указано'],['yes','Да'],['no','Нет']],value)+'</select>';
+ if(type==='text')return '<textarea maxlength="3000" '+attrs+'>'+val+'</textarea>';
+ return '<input '+attrs+' type="'+(type==='date'?'date':'text')+'" '+(type==='date'?'min="1900-03-01"':type==='integer'?'inputmode="numeric" maxlength="32"':type==='decimal'?'inputmode="decimal" maxlength="32"':'maxlength="250"')+' value="'+val+'">';
+}
+function customDocumentFields(d){
+ const fields=db.layoutInfo?.tags?.[d.kind]?.custom||[];
+ if(!fields.length)return '';
+ return '<details class="info" open><summary>Дополнительные поля</summary><div class="fields">'+fields.map(f=>
+ label(esc(f.name),tagInput(f.type,d.custom_values?.[String(f.id)]??'', 'data-custom-tag="'+f.id+'" aria-label="'+esc(f.name)+'"'),f.type==='text')).join('')+'</div></details>';
+}
+function tagCode(value){
+ return '<code class="tag-code">'+esc(value)+'</code> '+btn('tag-copy','Копировать','plain','data-tag="'+esc(value)+'" aria-label="Копировать '+esc(value)+'"');
+}
+const tagList=arr=>'<dl class="tag-list">'+arr.map(([name,value])=>'<dt>'+name+'</dt><dd>'+value+'</dd>').join('')+'</dl>';
+function tagDictionary(info){
+ const data=info.tags?.[layoutKind];
+ if(!data)return '';
+ const rows=arr=>arr.map(x=>[esc(x.label),tagCode(x.tag)]);
+ return '<details class="info"><summary>Формулы ${…} для шаблонов Excel ('+(data.fixed.length+data.line.length)+')</summary>'+
+ '<p>Поддерживаемые формулы из открытой справки МойСклад. Вставляйте как текст ячейки, без знака =. Для дат задайте формат ячейки «Дата» в Excel.</p>'+
+ tagList(rows(data.fixed))+
+ (data.line.length?'<p>Поля позиции — в одной повторяемой строке. Можно использовать маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'.</p>'+tagList(rows(data.line)):'')+
+ '<p>Произвольные выражения, вложенные циклы и XLS не поддерживаются. Для старого шаблона сохраните копию как XLSX и проверьте формулы по словарю.</p></details>'+
+ '<details class="info" open><summary>Собственные теги ('+data.custom.length+')</summary>'+
+ '<p>Создайте поле для выбранного вида документа. Значение вводится в карточке; значение по умолчанию относится только к новым документам. Имя и тип сохранённого поля не меняются, чтобы не нарушать старые макеты.</p>'+
+ '<form class="filters" id="custom-tag-form"><label>Название поля<input name="name" maxlength="80" required placeholder="Срок гарантии"></label>'+
+ '<label>Тип поля<select name="type">'+opt(Object.entries(info.tagTypes||{}),'string')+'</select></label>'+
+ '<label>По умолчанию<span id="tag-default">'+tagInput('string','','name="default_value" aria-label="По умолчанию"')+'</span></label>'+
+ '<button class="primary">Создать тег</button></form>'+
+ (data.custom.length?tagList(data.custom.map(f=>[esc(f.name)+'<br><small>'+esc(info.tagTypes[f.type])+(f.default_value?' · По умолчанию: '+esc(f.type==='boolean'?({yes:'Да',no:'Нет'}[f.default_value]||''):f.default_value):'')+'</small>',tagCode(f.tag)+'<br>'+tagCode(f.formula)])):'')+'</details>';
+}
 function layouts(){
  const info=db.layoutInfo||{fixed:[],line:[],templates:[]};
  if(!db.layoutInfo)return '<h1>Печатные формы</h1><p>Загрузка макетов доступна в локальной сборке.</p>';
@@ -989,11 +1022,11 @@ function layouts(){
  const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
  return '<div class="bar"><h1>Печатные формы</h1>'+(journalOrigin?btn('journal-return','Вернуться к списку'):layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
  '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
- '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+
+ '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать повторяемую строку. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
- '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать повторяемую строку. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
+ '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+tagDictionary(info)+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
 const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
@@ -1189,6 +1222,8 @@ function onInput(e){
  }
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
  if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
+ if(t.matches('#custom-tag-form select[name=type]')){$('#tag-default').innerHTML=tagInput(t.value,'','name="default_value" aria-label="По умолчанию"');return;}
+ if(draft&&t.dataset.customTag){(draft.custom_values??={})[t.dataset.customTag]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
@@ -1264,6 +1299,11 @@ document.addEventListener('click',async e=>{
    if(dirty()){notice('Сначала сохрани изменения.');return}
    layoutKind=draft.kind;layoutOrigin=draft.id;go('layouts','Моя компания');
   }
+  else if(a==='tag-copy'){
+   const value=b.dataset.tag;
+   try{await navigator.clipboard.writeText(value);notice('Тег скопирован')}
+   catch{const selection=window.getSelection(), range=document.createRange();range.selectNodeContents(b.previousElementSibling);selection.removeAllRanges();selection.addRange(range);notice('Тег выделен для копирования')}
+  }
   else if(a==='layout-return'){const id=layoutOrigin;await openDoc(id);layoutOrigin=null}
   else if(a==='layout-up'||a==='layout-down'){
    const i=Number(b.dataset.pos);await moveLayout(i,i+(a==='layout-up'?-1:1));
@@ -1332,6 +1372,13 @@ document.addEventListener('click',async e=>{
 });
 main.addEventListener('submit',async e=>{
  const formId=e.target.getAttribute('id');
+ if(formId==='custom-tag-form'){
+  e.preventDefault();if(pending)return;pending=true;
+  const values=Object.fromEntries(new FormData(e.target));
+  try{await api('/api/template-tags',{kind:layoutKind,...values});await refresh();render();notice('Тег создан')}
+  catch(ex){notice(ex.message)}finally{pending=false}
+  return;
+ }
  if(formId==='layout-form'||e.target.classList.contains('replace-layout')){
   e.preventDefault();if(pending)return;pending=true;
   try{await uploadLayout(e.target)}catch(ex){notice(ex.message)}finally{pending=false}

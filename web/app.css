@@ -174,3 +174,9 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
 .inventory-sku{display:block;font-size:11px;margin-top:3px}
 #inv-product{max-width:min(100%,390px)}
 #inv-search{width:min(100%,340px)}
+.tag-code{white-space:normal;overflow-wrap:anywhere;user-select:all;color:#19577e}
+#tag-default{display:block}
+#tag-default input,#tag-default select,#tag-default textarea{width:100%;min-width:0}
+.tag-list{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,3fr);gap:8px 12px;margin:12px 0}
+.tag-list dt,.tag-list dd{margin:0;padding:6px;border-bottom:1px solid #d5dfe6;overflow-wrap:anywhere;min-width:0}
+@media(max-width:600px){.tag-list{grid-template-columns:1fr;gap:0}.tag-list dt{border:0;font-weight:600}.tag-list dd{padding-bottom:12px}}

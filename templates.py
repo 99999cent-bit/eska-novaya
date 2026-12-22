@@ -4,7 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print,torg12
+import movement_print,torg12,template_tags
 from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
@@ -20,6 +20,9 @@ create table if not exists template_history(
  primary key(template,version));"""
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 TOKEN=re.compile(r'\{\{([^{}]+)\}\}')
+JXLS=re.compile(r'\$\{([^{}]+)\}')
+LOOP=re.compile(r'<jx:forEach\s+items="\$\{o\.positions\}"\s+var="position"\s*>')
+LOOP_END='</jx:forEach>'
 LINE=('№','Товар','Артикул','Ед','Количество','Цена','Скидка','Ставка','НДССтроки','Сумма')
 FIXED=('Номер','Дата','Документ','Организация','ИНН','КПП','Банк','БИК','РасчётныйСчёт','КоррСчёт','АдресОрганизации','Контрагент','ИННКонтрагента','КППКонтрагента','АдресКонтрагента','Склад','АдресДоставки','Комментарий','Основание','Договор','Итого','НДС','Прописью')
 FIXED+=('Грузоотправитель','Грузополучатель','Поставщик','Покупатель','Руководитель',
@@ -55,6 +58,23 @@ def example(base,kind=None):
     row(30,[('A','{{Прописью}}',1,'J')])
     row(35,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
     return styled_workbook(rows,merges,(6,8,7,10,12,8,10,13,12,15),6,'Макет',base)
+
+def jxls_example(base,kind):
+    rows,merges,row=sheet_builder()
+    row(32,[('A','Документ № ${o.name}',2,'J')])
+    row(26,[('A','Статус',1,'C'),('D','${o.state.name}',0,'J')])
+    row(26,[('A','Комментарий',1,'C'),('D','${o.description}',0,'J')])
+    if kind not in ('payment','outgoing'):
+        row(26,[('B','Наименование',3,'D'),('E','Кол-во',3,None),('F','Цена',3,'G'),('H','Сумма',3,'I')])
+        row(30,[('A','<jx:forEach items="${o.positions}" var="position">',0,None),
+                ('B','${position.good.name}',5,'D'),('E','${position.quantity}',7,None),
+                ('F','${position.basePrice.sumInCurrency / 100}',6,'G'),
+                ('H','${formatter.round(position.price.sumInCurrency * position.quantity) / 100.0}',6,'I'),
+                ('J','</jx:forEach>',0,None)])
+    row(26,[('A','Всего по документу, ₽',9,'I'),('J','${o.sum.sum / 100}',8,None)])
+    row(25,[('A','${formatter.printAmount(formatter.getCurrency(o), o.sum.sumInCurrency)}',1,'J')])
+    return styled_workbook(rows,merges,(5,14,12,12,12,12,12,12,12,15),4 if kind not in ('payment','outgoing') else 1,'Макет',base)
+
 
 def basis(base,kind):
     if kind in movement_print.WIDTHS:return movement_print.basis(base,kind)
@@ -116,13 +136,16 @@ def basis(base,kind):
         row(32,[('A','Ответственный _____________________',0,'J')])
     return styled_workbook(rows,merges,widths,hdr,'Макет',base)
 
-def parse(raw,schema=None):
+def parse(raw,schema=None,profile=None):
     if schema:
         lines=schema['line']
         allowed=schema['fixed']+lines
     else:
         lines=LINE+WAYBILL_LINES
         allowed=FIXED+WAYBILL_FIELDS+lines
+        if profile:
+            lines+=profile["line"]
+            allowed+=profile["fixed"]+profile["line"]
     def require(ok,message='Поддерживается один лист XLSX, до 64 столбцов и 400 строк.'):
         if not ok:raise ValueError(message)
     def read(name):
@@ -163,7 +186,7 @@ def parse(raw,schema=None):
             if first!=last:vertical.append((m[1],first,m[3],last))
             merges[anchor]=m[3] if first==last and m[1]!=m[3] else None
             end=max(end,column_number(m[3]))
-        rows={};repeat=set();found=False
+        rows={};repeat=set();found=False;starts=[];ends=[]
         for row in sheet.iter(NS+'row'):
             n=int(row.get('r'))
             require(1<=n<=400 and n not in rows)
@@ -186,7 +209,18 @@ def parse(raw,schema=None):
                     v=Decimal(v);require(v.is_finite())
                 if isinstance(v,str):
                     require(len(v)<=6000)
+                    if LOOP.search(v) or LOOP_END in v:
+                        require(profile and not schema,'Цикл JXLS допустим только в поддерживаемом макете документа.')
+                        starts.extend([n]*len(LOOP.findall(v)));ends.extend([n]*v.count(LOOP_END))
+                        v=LOOP.sub('',v).replace(LOOP_END,'')
+                    require('<jx:' not in v and '</jx:' not in v,'Поддерживается только один цикл по o.positions с переменной position.')
+                    def canonical(match):
+                        key=(profile or {}).get('aliases',{}).get(template_tags.normalize(match[1]))
+                        require(key is not None,'Неподдерживаемая формула «'+match[1][:100]+'». Проверьте словарь.')
+                        return '{{'+key+'}}'
+                    v=JXLS.sub(canonical,v)
                     plain=TOKEN.sub('',v)
+                    require('${' not in plain,'Проверьте скобки в формуле '+pos+'.')
                     require('{{' not in plain and '}}' not in plain,'Проверьте скобки в поле '+pos+'.')
                     for key in TOKEN.findall(v):
                         found=True
@@ -196,6 +230,14 @@ def parse(raw,schema=None):
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
         require(found,'Добавьте поля из словаря, например '+('{{Строка.Номер}}.' if schema else '{{Номер}}.'))
         require(len(repeat)<=1,'Все поля «Строка» должны быть в одной строке.' if schema else 'Все поля позиции должны быть в одной строке.')
+        if starts or ends:
+            require(len(starts)==len(ends)==1 and len(repeat)==1 and starts[0]<=next(iter(repeat))<=ends[0]
+                    and ends[0]-starts[0]<=2,'Цикл должен охватывать одну повторяемую строку с полями позиции.')
+            # Also accept marker-only rows immediately before/after the item row.
+            # Their original blank cell dimensions are retained.
+            for marker_row in set(starts+ends)-repeat:
+                require(not any(v not in (None,'') for _,v,_,_ in rows[marker_row][1]),
+                        'За пределами повторяемой строки в строке маркера не должно быть других значений.')
         if schema:require(repeat,'Добавьте строку документов из словаря журнала.')
         line=next(iter(repeat),None)
         for _,first,_,last in vertical:
@@ -210,11 +252,11 @@ def parse(raw,schema=None):
                 if 1<=first<=last<(line or max(rows)+1):titles=(first,last)
         return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles
 
-def upload(s,p,kind):
+def upload(s,c,p,kind):
     try:
         raw=b64decode(p.get('file',''),validate=True)
         if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
-        source,repeat,*_=parse(raw,s.journal_print.SCHEMAS.get(kind))
+        source,repeat,*_=parse(raw,s.journal_print.SCHEMAS.get(kind),template_tags.profile(c,kind) if kind in s.TITLES else None)
         if kind!='shipment' and waybill_keys(source):raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
         if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
     except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
@@ -256,7 +298,7 @@ def save(s,c,p):
             c.execute('update templates set active=1-active,rev=rev+1 where id=?',(ident,))
             return {'ok':True}
         if action=='restore':raw=previous(s,c,ident,s.parse_id(p.get('version')))
-        elif action=='replace':raw=upload(s,p,t['kind'])
+        elif action=='replace':raw=upload(s,c,p,t['kind'])
         else:raise s.Bad('Неизвестное действие с макетом.')
         if raw==t['file']:raise s.Bad('Эта версия уже используется.')
         version=c.execute('select count(*)+1 from template_history where template=?',(ident,)).fetchone()[0]
@@ -265,7 +307,7 @@ def save(s,c,p):
         return {'id':ident,'version':version+1}
     kind=s.txt(p,'kind');title=s.txt(p,'title',80)
     if (kind not in s.TITLES and kind not in s.journal_print.SCHEMAS) or not title:raise s.Bad('Заполните название и вид документа.')
-    raw=upload(s,p,kind)
+    raw=upload(s,c,p,kind)
     if c.execute('select 1 from templates where kind=? and title=?',(kind,title)).fetchone():raise s.Bad('Выберите другое название для новой версии.')
     return dict(id=c.execute('insert into templates(kind,title,file) values(?,?,?)',(kind,title,raw)).lastrowid)
 
@@ -327,9 +369,12 @@ def render(s,c,d,ident=None,*,raw=None):
         t=c.execute('select * from templates where id=? and active=1 and kind=?',(ident,d['kind'])).fetchone()
         if not t:raise s.Bad('Выберите активный шаблон этого документа.')
         raw=t['file']
-    parsed=parse(raw)
+    parsed=parse(raw,profile=template_tags.profile(c,d["kind"]))
     source,repeat=parsed[:2]
     f,org=fields(s,c,d)
+    snap=parties(s,c,d)
+    _,tax,_=printable_totals(d,org)
+    f.update(template_tags.extra_values(s,c,d,snap,tax))
     detailed=waybill_keys(source)
     if detailed:f.update(torg12.form_values(d,parties(s,c,d)))
     items=d['items']
@@ -350,6 +395,7 @@ def render(s,c,d,ident=None,*,raw=None):
             *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
             x.get('barcode',''),x.get('slot',''),
             *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
+        values.update(template_tags.line_values(s,c,d,x))
         if detailed:
             _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
             values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))

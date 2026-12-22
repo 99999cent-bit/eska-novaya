@@ -1,7 +1,7 @@
 """Operations share the caller's SQLite transaction. Amounts in kopecks, quantities in thousandths."""
 import datetime as dt
 import json
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from order_print import sheet_builder, styled_workbook, amount_in_words, column_number
 from invoice_print import describe
 from vat import printable_totals, printable_line
@@ -135,7 +135,8 @@ def update_orders(s,c,p):
 
 def custom_formats(styles,ns):
     """Excel can renumber the same styles and custom formats on save."""
-    numbers={'2':'0.00','4':'#,##0.00'}
+    import re
+    numbers={'2':'0.00','4':'#,##0.00','14':'mm-dd-yy','15':'d-mmm-yy','16':'d-mmm','17':'mmm-yy','18':'h:mm AM/PM','19':'h:mm:ss AM/PM','20':'h:mm','21':'h:mm:ss','22':'m/d/yy h:mm'}
     numbers.update((el.get('numFmtId'),el.get('formatCode')) for el in styles.iter(ns+'numFmt'))
     seen={}
     result=[]
@@ -144,7 +145,15 @@ def custom_formats(styles,ns):
         attrs=tuple(sorted(align.attrib.items())) if align is not None else ()
         signature=(tuple(xf.get(k,'0') for k in ('numFmtId','borderId','fillId','fontId')),attrs)
         code=numbers.get(xf.get('numFmtId'))
-        result.append((seen.setdefault(signature,i),code in ('0.00','#,##0.00')))
+        kind='money' if code in ('0.00','#,##0.00') else 'number'
+        if code:
+            markers=re.sub(r'"[^"]*"|\\.|\[[^]]*\]','',code.casefold()).split(';')[0]
+            is_date=bool(re.search('[dyдг]',markers))
+            is_time=bool(re.search('[hsчс]',markers))
+            # Render common calendar formats in Russian in browser print.
+            # XLSX itself retains the source number format intact.
+            if is_date and not re.search('[0#?]',markers):kind='datetime' if is_time else 'date'
+        result.append((seen.setdefault(signature,i),kind))
     return result
 
 def waybill_pages(page,widths,ns,formats=None):
@@ -176,11 +185,18 @@ def waybill_pages(page,widths,ns,formats=None):
             if down>1:
                 for j in range(col,col+span):covered[j]=n+down-1
             style=int(cell.get('s','0'))
-            if formats is None:money=style in (6,8)
-            else:style,money=formats[style]
+            if formats is None:kind='money' if style in (6,8) else 'number'
+            else:style,kind=formats[style]
             value=cell.findtext(ns+'v')
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
-            elif money:
+            elif kind in ('date','datetime'):
+                try:
+                    seconds=int((Decimal(value)*86400).quantize(Decimal(1),rounding=ROUND_HALF_UP))
+                    stamp=dt.datetime(1899,12,30)+dt.timedelta(seconds=seconds)
+                    value=stamp.strftime('%d.%m.%Y %H:%M' if kind=='datetime' else '%d.%m.%Y')
+                except (OverflowError,ValueError,InvalidOperation):
+                    value=value.replace('.',',')
+            elif kind=='money':
                 value=str(Decimal(value).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)).replace('.',',')
             else:value=value.replace('.',',')
             cells.append([style,span,value,down])
