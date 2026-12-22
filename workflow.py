@@ -2,7 +2,7 @@
 import datetime as dt
 import json
 from decimal import Decimal
-from order_print import sheet_builder, styled_workbook, amount_in_words
+from order_print import sheet_builder, styled_workbook, amount_in_words, column_number
 from invoice_print import describe
 from vat import printable_totals, printable_line
 
@@ -133,6 +133,45 @@ def update_orders(s,c,p):
         history(c,d['id'],'Изменён статус заказа' if status else 'Изменена плановая дата отгрузки')
     return {'count':len(records)}
 
+def waybill_pages(page,widths,ns):
+    """Keep row and column spans, including blank space occupied by prior rows."""
+    breaks={int(el.get('id')) for el in page.iter(ns+'brk')}
+    spans={}
+    for cell in page.iter(ns+'mergeCell'):
+        start,end=cell.get('ref').split(':')
+        spans[start]=(column_number(end)-column_number(start)+1,
+                      int(end.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ'))-int(start.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ'))+1)
+    pages=[[]]
+    covered={}
+    for row in page.iter(ns+'row'):
+        n=int(row.get('r'))
+        by_col={column_number(c.get('r')):c for c in row}
+        cells=[]
+        col=1
+        while col<=len(widths):
+            if covered.get(col,0)>=n:
+                col+=1
+                continue
+            cell=by_col.get(col)
+            if cell is None:
+                first=col
+                while col<=len(widths) and col not in by_col and covered.get(col,0)<n:col+=1
+                cells.append([0,col-first,'',1])
+                continue
+            span,down=spans.get(cell.get('r'),(1,1))
+            if down>1:
+                for j in range(col,col+span):covered[j]=n+down-1
+            style=int(cell.get('s','0'))
+            value=cell.findtext(ns+'v')
+            if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
+            elif style in (6,8):value=f'{Decimal(value):.2f}'.replace('.',',')
+            else:value=value.replace('.',',')
+            cells.append([style,span,value,down])
+            col+=span
+        pages[-1].append([float(row.get('ht')),cells])
+        if n in breaks:pages.append([])
+    return dict(pages=pages,widths=[round(w*100/sum(widths),4) for w in widths])
+
 def print_grid(data):
     """Read our own styled XLSX to keep browser print and export on the same data."""
     from io import BytesIO
@@ -142,6 +181,7 @@ def print_grid(data):
         page=tree.fromstring(z.read('xl/worksheets/sheet1.xml'))
     ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
     widths=[float(n.get('width')) for n in page.iter(ns+'col')]
+    if len(widths)==56:return waybill_pages(page,widths,ns)
     def col(ref):
         return ord(ref[0])-65
     spans={}

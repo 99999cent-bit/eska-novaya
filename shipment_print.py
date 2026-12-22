@@ -1,6 +1,7 @@
 """Shipment waybill and commercial specifications. Plain, editable XLSX."""
 from decimal import Decimal
 import math
+import torg12
 from vat import printable_line, printable_totals
 from order_print import sheet_builder, styled_workbook, amount_in_words
 from invoice_print import describe
@@ -12,7 +13,14 @@ SHIPMENT_FIELDS=(
  ('buyer_receiver_override','Грузополучатель (если отличается от указанного в счёте)'),
  ('seller_okpo','ОКПО поставщика'),('payer_okpo','ОКПО плательщика'),('receiver_okpo','ОКПО грузополучателя'),
  ('released_by','Отпуск груза произвёл'),('accepted_by','Груз принял'),('received_by','Груз получил'),
- ('authority','Доверенность (номер, дата, кем выдана)'),('attachments','Приложения к накладной')
+ ('authority','Доверенность (номер, дата, кем выдана)'),('attachments','Приложения к накладной'),
+ ('shipper_okpo','ОКПО грузоотправителя'),('activity_code','ОКДП'),('operation_code','Вид операции'),
+ ('basis_no','Номер основания'),('basis_date','Дата основания'),('carrier_no','Номер транспортной накладной'),
+ ('carrier_date','Дата транспортной накладной'),('attachment_pages','Листы приложения'),('cert_pages','Листы сертификатов'),
+ ('authority_no','Номер доверенности'),('authority_date','Дата доверенности'),
+ ('authority_issuer','Кем выдана'),('authority_to','Кому выдана'),('director_role','Должность разрешившего отпуск'),
+ ('released_role','Должность отпустившего груз'),('accepted_role','Должность принявшего груз'),
+ ('received_role','Должность получателя'),('release_date','Дата отпуска'),('receipt_date','Дата получения')
 )
 LINE_META=(('okei','ОКЕИ'),('package','Упаковка'),('per_package','Кол-во в месте'),('packages','Мест'),('gross_mass','Брутто, кг'))
 UNIT_CODES={'шт':'796','кг':'166','уп':'778','м':'006','л':'112','компл':'839'}
@@ -40,6 +48,7 @@ def specification_workbook(d,parties,base):
  return styled_workbook(rows,merges,(5,7,23,9,10,13,11,11,9,14),hdr,'Спецификация',base)
 
 def waybill_workbook(d,p,base,portrait=False):
+ if portrait:return torg12.workbook(d,p,base,UNIT_CODES)
  rows,merges,row=sheet_builder(); meta=d.get('shipping',{})
  org=dict(p['org'],name=d['organization']); payer=p['payer'];con=p['consignee']
  sum_net,sum_tax,_=printable_totals(d,org)

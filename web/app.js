@@ -14,7 +14,7 @@ const groups={
 };
 const companyReq=[['inn','ИНН',12],['kpp','КПП',9],['legal_address','Юридический адрес'],['bank_name','Банк'],['bank_bik','БИК',9],['bank_corr','Корреспондентский счёт',20],['bank_account','Расчётный счёт',20],['director','Руководитель'],['accountant','Главный бухгалтер']];
 const shipmentFields=[['division','Подразделение'],['carrier_notes','Транспортная накладная (номер и дата)'],['basis_override','Основание для печати'],['shipper_override','Грузоотправитель (если отличается)'],['buyer_receiver_override','Грузополучатель (если отличается)'],['seller_okpo','ОКПО поставщика'],['payer_okpo','ОКПО плательщика'],['receiver_okpo','ОКПО грузополучателя'],['released_by','Отпуск груза произвёл'],['accepted_by','Груз принял'],['received_by','Груз получил'],['authority','Доверенность'],['attachments','Приложения']];
-const shipmentLineFields=[['okei','ОКЕИ'],['package','Упаковка'],['per_package','Кол-во в месте'],['packages','Мест'],['gross_mass','Брутто, кг'],['slot','Ячейка']];
+const shipmentLineFields=[['okei','ОКЕИ'],['package','Упаковка'],['per_package','Кол-во в месте'],['packages','Мест'],['gross_mass','Брутто, кг'],['net_mass','Нетто, кг'],['slot','Ячейка']];
 const reqFields=(fields,values,prefix='')=>fields.map(([id,text,max])=>'<label>'+text+' <input name="'+prefix+id+'" '+(max?'inputmode="numeric" maxlength="'+max+'"':'')+' value="'+esc(values?.[id]||'')+'"></label>').join('');
 const paths={company:'M3 19V7h18v12z M8 7V4h8v3 M3 11h18',purchases:'M3 6h2l2 10h12l2-7H6 M8 20h1m8 0h1',sales:'M5 8h14l2 13H3Z M9 9V5a3 3 0 0 1 6 0v4',goods:'M3 5h18v14H3z M9 5v5h6V5 M6 16h6',people:'M7 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6 M2 20v-3a5 5 0 0 1 10 0v3 M17 9a3 3 0 1 0 0-6 M14 13a5 5 0 0 1 8 4v3',stock:'M3 8l9-5 9 5v13H3z M7 21V12h10v9 M7 16h10',payment:'M2 5h20v14H2z M2 9h20 M5 15h5'};
 const heads=[['Моя компания','company'],['Закупки','purchases'],['Продажи','sales'],['Товары','goods'],['CRM','people'],['Склад','stock'],['Деньги','payment'],['Розница','sales'],['Онлайн-торговля','goods'],['Производство','stock']];
@@ -104,7 +104,7 @@ function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
    project:p?.project||'',channel:p?.channel||'',address_note:p?.address_note||'',comment:p?.comment||'',address:p?.address||'',date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
    amount:isPayment(kind)&&p?(Math.max(0,Math.min(...saleChain(p).map(x=>x.total-x.paid)))/100).toFixed(2):''};
 }
-function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amount:isPayment(d.kind)?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
+function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amount:isPayment(d.kind)?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass','net_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
 async function openDoc(id){
  if(!guard())return;
  const rec=await api('/api/docs/'+Number(id));
@@ -385,8 +385,12 @@ function linked(){
 }
 function shipmentDetails(d){
  const box=d.shipping||{}, line=d.items||[];
- return '<details class="formbox"><summary>Реквизиты для ТОРГ-12 и сборочного листа</summary><p class="muted">Укажите только известные значения. Остальные поля остаются пустыми.</p><div class="fields">'+
- shipmentFields.map(([key,title])=>label(title,'<input data-ship="'+key+'" value="'+esc(box[key]||'')+'">')).join('')+
+ const notes=d.waybill_review||[];
+ const review=notes.length?'<details class="formbox" id="waybill-review"><summary>Проверка реквизитов ТОРГ-12 · '+notes.length+'</summary><p>Замечания к сохранённой отгрузке. Печать доступна.</p><ul>'+notes.map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul></details>':'';
+ return review+'<details class="formbox"><summary>Реквизиты для ТОРГ-12 и сборочного листа</summary><p class="muted">Расширенные реквизиты выводятся в книжной ТОРГ-12. После сохранения программа повторно проверит данные.</p><div class="fields">'+
+ (db.waybillFields||shipmentFields).map(([key,title])=>label(title,'<input data-ship="'+key+'" '+
+  (key.endsWith('_date')?'type="date"':key.endsWith('_pages')?'inputmode="numeric" maxlength="5"':'maxlength="450"')+
+  ' value="'+esc(box[key]||'')+'">')).join('')+
  '</div><div class="scroll"><table class="journal"><thead><tr><th>Товар</th>'+shipmentLineFields.map(([,title])=>'<th>'+title+'</th>').join('')+'</tr></thead><tbody>'+
  line.map((x,j)=>'<tr data-line="'+j+'"><td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.name||'Позиция '+(j+1))+'</td>'+shipmentLineFields.map(([key,title])=>{
    const tail=key==='slot'?' maxlength="100"':['okei','package'].includes(key)?'':' type="number" step="0.001" min="0"';
@@ -405,6 +409,29 @@ async function printForm(d,type){
  printGrid(grid,type);
 }
 function printGrid(grid,type){
+ if(type==='waybill'&&grid.pages){
+  const sheets=grid.pages.map(page=>{
+   const table=document.createElement('table');
+   table.className='excel-paper waybill';
+   const cols=document.createElement('colgroup');
+   for(const w of grid.widths){const c=document.createElement('col');c.setAttribute('width',w+'%');cols.append(c)}
+   table.append(cols);
+   const body=table.createTBody();
+   for(const [height,cells] of page){
+    const row=body.insertRow();
+    row.setAttribute('height',Math.max(1,Math.round(height*.88)));
+    for(const [style,span,value,down] of cells){
+     const td=row.insertCell();
+     td.className='s'+style;
+     td.colSpan=span;td.rowSpan=down;td.textContent=value;
+    }
+   }
+   return table;
+  });
+  $('#paper').replaceChildren(...sheets);
+  window.print();
+  return;
+ }
  const wrap=document.createElement('table');
  wrap.className='excel-paper '+(['movement','picking'].includes(type)?'movement':grid.widths.length>10?'narrow':'');
  const cols=document.createElement('colgroup');

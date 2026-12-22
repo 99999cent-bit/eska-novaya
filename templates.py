@@ -5,6 +5,7 @@ from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
 import movement_print
+from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook
 from vat import printable_line,printable_totals
@@ -23,7 +24,16 @@ FIXED+=('Грузоотправитель','Грузополучатель','П�
         'Бухгалтер','Отпустил','Принял','Получил','Срок','ВторойСклад','Назначение',
         'ВходящийНомер','Проект','Канал','БезНДС','РежимНДС','Позиций','ПроверкаРеквизитов')
 FIXED+=('ИтогоТекст','НалогТекст','ВремяПечати','ВсегоКоличество')
+SHIPPING_TOKENS={'ДоверенностьНомер':'authority_no','ДоверенностьДата':'authority_date',
+                 'ДоверенностьКем':'authority_issuer','ДоверенностьКому':'authority_to',
+                 'ОснованиеНомер':'basis_no','ОснованиеДата':'basis_date',
+                 'ТранспортнаяНомер':'carrier_no','ТранспортнаяДата':'carrier_date',
+                 'ДатаОтпуска':'release_date','ДатаПолучения':'receipt_date',
+                 'Приложения':'attachments','ОКПОПоставщика':'seller_okpo','ОКПОПлательщика':'payer_okpo',
+                 'ОКПОГрузополучателя':'receiver_okpo','ОКПОГрузоотправителя':'shipper_okpo'}
+FIXED+=tuple(SHIPPING_TOKENS)
 LINE+=('БезНДССтроки','ОКЕИ','Упаковка','Мест','Брутто','ТоварСПараметрами','Штрихкод','Ячейка')
+LINE+=('Нетто','ВОдномМесте')
 
 def example(base,kind=None):
     """Keep the original generic example available to existing installations."""
@@ -241,7 +251,9 @@ def fields(s,c,d):
     company=describe(dict(org,name=d['organization']))
     other=describe(buyer) if buyer else ''
     supplier,customer=(other,company) if d['kind'] in ('purchase','supplier_invoice','accept','supplier_return','outgoing') else (company,other)
-    meta=d.get('shipping',{})
+    meta=dict(d.get('shipping',{}))
+    if d['kind']=='shipment':
+        _,meta['basis_no'],meta['basis_date']=basis_details(meta,snap)
     missing=[title for key,title in [('inn','ИНН'),('bank_name','банк'),('bank_bik','БИК'),('bank_account','расчётный счёт')] if not org.get(key)]
     mode={'added':'НДС сверх цены','included':'НДС в цене','without':'Без НДС'}.get(d.get('vat_mode'),'Режим НДС не указан')
     if caption=='Без НДС':mode=caption
@@ -261,6 +273,7 @@ def fields(s,c,d):
         mode if tax is None or caption=='Без НДС' else 'В т. ч. НДС '+format(Decimal(tax)/100,'.2f').replace('.',',')+' руб.']
     stamp=s.times()
     values.extend([date(stamp)+' '+stamp[11:16],Decimal(sum(x['qty'] for x in d['items']))/1000])
+    values.extend(date(meta.get(k)) if k.endswith('_date') else meta.get(k,'') for k in SHIPPING_TOKENS.values())
     return dict(zip(FIXED,values)),org
 
 def render(s,c,d,ident=None,*,raw=None):
@@ -304,7 +317,8 @@ def render(s,c,d,ident=None,*,raw=None):
                     Decimal(x['discount'])/100,rate,'' if vat is None else Decimal(vat)/100,Decimal(x['total'])/100,
                     '' if net is None else Decimal(net)/100,x.get('okei',''),x.get('package',''),
                     *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
-                    x.get('barcode',''),x.get('slot','')]))
+                    x.get('barcode',''),x.get('slot',''),
+                    *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
             filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
             actual=height
             for (a,val,style,end),(_,original,_,_) in zip(filled,cells):

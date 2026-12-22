@@ -69,7 +69,9 @@ def run(td):
         grid=api("docs/%s/print-invoice"%inv["id"])
         assert all(sum(x[1] for x in row)<=len(grid["widths"]) for row in grid["rows"])
         portrait=api('docs/%s/portrait-xlsx'%ship['id'])
-        assert load_workbook(io.BytesIO(portrait)).active.page_setup.orientation=='portrait'
+        waybill=load_workbook(io.BytesIO(portrait)).active
+        assert waybill.page_setup.orientation=='portrait'
+        assert [waybill[k].value for k in ('H22','BB21','BB23')]==['Договор','Д-44','21.12.2026']
         (td/'portrait.xlsx').write_bytes(portrait)
         bad('orders',dict(rows=[order],status='cancel'))
         assert api('data')['catalog'][0]['on_hand']==1000

@@ -8,22 +8,39 @@ from xml.sax.saxutils import escape
 def plural(n, names):
     return names[2] if 11 <= n%100 <= 14 else names[0] if n%10 == 1 else names[1] if 2 <= n%10 <= 4 else names[2]
 
-def amount_in_words(cents):
+def number_in_words(num):
     units=('', 'один','два','три','четыре','пять','шесть','семь','восемь','девять')
     female=('', 'одна','две',*units[3:])
     teens=('десять','одиннадцать','двенадцать','тринадцать','четырнадцать','пятнадцать','шестнадцать','семнадцать','восемнадцать','девятнадцать')
     tens=('', '', 'двадцать','тридцать','сорок','пятьдесят','шестьдесят','семьдесят','восемьдесят','девяносто')
     h=('', 'сто','двести','триста','четыреста','пятьсот','шестьсот','семьсот','восемьсот','девятьсот')
     scales=[None,('тысяча','тысячи','тысяч'),('миллион','миллиона','миллионов'),('миллиард','миллиарда','миллиардов'),('триллион','триллиона','триллионов'),('квадриллион','квадриллиона','квадриллионов'),('квинтиллион','квинтиллиона','квинтиллионов')]
-    rub, kop=divmod(cents,100)
-    num=rub; groups=[]; i=0
+    groups=[]; i=0
     while num:
         num, part=divmod(num,1000); n=part%100
         seq=[h[part//100]]+([teens[n-10]] if 10<=n<=19 else [tens[n//10],(female if i==1 else units)[n%10]])
         if i and part:seq.append(plural(part,scales[i]))
         if part:groups.insert(0,' '.join(x for x in seq if x))
         i+=1
-    return ((' '.join(groups) or 'ноль')+' '+plural(rub,('рубль','рубля','рублей'))+f' {kop:02d} '+plural(kop,('копейка','копейки','копеек'))).capitalize()
+    return ' '.join(groups) or 'ноль'
+
+def amount_in_words(cents):
+    rub,kop=divmod(cents,100)
+    return (number_in_words(rub)+' '+plural(rub,('рубль','рубля','рублей'))+f' {kop:02d} '+plural(kop,('копейка','копейки','копеек'))).capitalize()
+
+def column_name(n):
+    name=''
+    while n:
+        n,digit=divmod(n-1,26)
+        name=chr(65+digit)+name
+    return name
+
+def column_number(name):
+    n=0
+    for ch in name:
+        if not 'A'<=ch<='Z':break
+        n=26*n+ord(ch)-64
+    return n
 
 def _styles():
     fonts=''.join('<font>'+('<b/>' if bold else '')+f'<sz val="{size}"/><name val="Arial"/></font>' for bold,size in [(False,10),(True,11),(True,16),(True,10)])
@@ -55,7 +72,8 @@ def sheet_builder():
                 rs.append(f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{clean(value)}</t></is></c>')
             if end:
                 merged.append(f'<mergeCell ref="{ref}:{end}{n}"/>')
-                for code in range(ord(start)+1,ord(end)+1):rs.append(f'<c r="{chr(code)}{n}" s="{style}"/>')
+                for code in range(column_number(start)+1,column_number(end)+1):
+                    rs.append(f'<c r="{column_name(code)}{n}" s="{style}"/>')
         rows.append(f'<row r="{n}" ht="{height}" customHeight="1">'+''.join(rs)+'</row>')
     return rows,merged,row
 
@@ -94,13 +112,19 @@ def order_workbook(d, client, base_workbook):
     widths=tuple(w/256 for w in (1499,841,8813,1133,1974,1389,2486,2230,2304,2889))
     return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
 
-def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J",header_end=None,styles=None):
+def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J",header_end=None,styles=None,breaks=(),scale=None):
     cols=''.join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i,w in enumerate(widths,1))
+    br=''
+    if breaks:
+        cuts=''.join(f'<brk id="{i}" min="0" max="16383" man="1"/>' for i in breaks)
+        br=f'<rowBreaks count="{len(breaks)}" manualBreakCount="{len(breaks)}">{cuts}</rowBreaks>'
+    scaling=f'scale="{scale}"' if scale else 'fitToWidth="1" fitToHeight="0"'
+    options='<printOptions horizontalCentered="1"/>' if scale else ''
     sh=('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
-        f'<cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData><mergeCells count="{len(merged)}">{"".join(merged)}</mergeCells>'
+        f'<sheetPr><pageSetUpPr fitToPage="{0 if scale else 1}"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
+        f'<cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData><mergeCells count="{len(merged)}">{"".join(merged)}</mergeCells>{options}'
         '<pageMargins left="0.30" right="0.30" top="0.40" bottom="0.40" header="0.12" footer="0.12"/>'
-        f'<pageSetup paperSize="9" orientation="{ "landscape" if landscape else "portrait" }" fitToWidth="1" fitToHeight="0"/></worksheet>')
+        f'<pageSetup paperSize="9" orientation="{ "landscape" if landscape else "portrait" }" {scaling}/>{br}</worksheet>')
     style_rel='<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
     override='<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
     output=BytesIO()
@@ -113,7 +137,8 @@ def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,l
                 if member=='[Content_Types].xml':body=body.replace('</Types>',override+'</Types>')
                 if member=='xl/workbook.xml':
                     body=body.replace('name="Документ"',f'name="{title}"')
-                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:${last}${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${header_end or hdr}</definedName></definedNames>"""
+                    repeat=f"""<definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${header_end or hdr}</definedName>""" if hdr else ''
+                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:${last}${len(rows)}</definedName>{repeat}</definedNames>"""
                     body=body.replace('</workbook>',names+'</workbook>')
             out.writestr(member,body)
         out.writestr('xl/styles.xml',styles if styles is not None else _styles())

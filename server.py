@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
-from shipment_print import SHIPMENT_FIELDS, waybill_workbook, specification_workbook
+from shipment_print import SHIPMENT_FIELDS, UNIT_CODES, waybill_workbook, specification_workbook
+import torg12
 from upd_print import UPD_FIELDS, upd_workbook
 from vat import MODES, RATES, KINDS as VAT_KINDS, vat_mode, line_amount
 ROOT=Path(__file__).resolve().parent
@@ -162,6 +163,9 @@ def present(c,d,full=False,reserve_totals=None):
   reserve_totals={d['id']:sum(n for (order,_),n in by_order.items() if order==d['id'])}
  r={**d,'paid':pay_for(c,d),'shipped':ship_for(c,d),'reserved_qty':(reserve_totals or {}).get(d['id'],0)}
  if full:
+  if d['kind']=='shipment':
+   parties=with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d))
+   r['waybill_review']=torg12.review(d,parties,UNIT_CODES)
   r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
   r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
@@ -227,8 +231,10 @@ def make(c,p):
    if kind=='shipment':
     z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
     z['slot']=txt(a,'slot',100)
-    for key in ('per_package','packages','gross_mass'):
+    for key in ('per_package','packages','gross_mass','net_mass'):
      z[key]=None if a.get(key) in (None,'') else positive(a[key],1000)
+    if z['net_mass'] is not None and z['gross_mass'] is not None and z['net_mass']>z['gross_mass']:
+     raise Bad('Масса нетто превышает массу брутто.')
 
   if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and posted and status!='cancel':
    def terms_qty(items):
@@ -303,6 +309,14 @@ def make(c,p):
   raw=p.get('shipping',old.get('shipping',{}) if old else {})
   if not isinstance(raw,dict):raise Bad('Некорректные поля накладной.')
   body['shipping']={key:txt(raw,key,450) for key,_ in SHIPMENT_FIELDS}
+  shipping=body['shipping']
+  for key in ('basis_date','carrier_date','authority_date','release_date','receipt_date'):
+   shipping[key]=valid_date(shipping[key])
+  if shipping['release_date'] and shipping['receipt_date'] and shipping['receipt_date']<shipping['release_date']:
+   raise Bad('Дата получения груза раньше даты отпуска.')
+  for key in ('cert_pages','attachment_pages'):
+   if shipping[key] and (not shipping[key].isdecimal() or len(shipping[key])>5):
+    raise Bad('Введите целое число листов от 0 до 99999.')
   upd=p.get('upd',old.get('upd',{}) if old else {})
   if not isinstance(upd,dict):raise Bad('Некорректные поля УПД.')
   fields={key:txt(upd,key,450) for key,_ in UPD_FIELDS}
@@ -375,7 +389,8 @@ def with_contract(c,d,parties):
   if row:
    v=decoded(row)
    ref='Договор № '+v['number']+' от '+'.'.join(reversed(v['date'].split('-')))
-   return dict(parties,basis=' · '.join(filter(None,[parties.get('basis'),ref])),contract=ref)
+   return dict(parties,basis=' · '.join(filter(None,[parties.get('basis'),ref])),contract=ref,
+               contract_no=v['number'],contract_date=v['date'])
   current=get(c,current['parent']) if current.get('parent') else None
  return parties
 def invoice_export(c,d):
@@ -519,7 +534,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

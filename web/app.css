@@ -66,6 +66,18 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .movement .s11{font-weight:bold}
  #paper .movement :is(.s13,.s15){font-size:6pt}
  #paper .movement .s3{background:white}
+ #paper .excel-paper.waybill{font:5.3pt/1.05 Arial,sans-serif}
+ #paper .waybill+.waybill{break-before:page}
+ #paper .waybill td{padding:0 .45pt;text-align:left;white-space:pre-wrap;vertical-align:middle}
+ #paper .waybill .s2{font-size:7.3pt;text-align:center}
+ #paper .waybill .s3{font-size:4.7pt;font-weight:normal;background:white}
+ #paper .waybill :is(.s3,.s4,.s11,.s14,.s15){text-align:center}
+ #paper .waybill :is(.s6,.s7,.s8,.s12,.s16){text-align:right}
+ #paper .waybill :is(.s11,.s16){font-size:4pt}
+ #paper .waybill :is(.s13,.s14,.s18){border-bottom:.5pt solid}
+ #paper .waybill .s15{border:.6pt solid}
+ #paper .waybill .s19{border:.6pt solid;font-size:4pt;text-align:center}
+ #paper .waybill :is(.s15,.s18){font-weight:bold}
 }
 .tags{display:flex;flex-wrap:wrap;gap:6px}
 .tags code{user-select:all;padding:4px 6px;background:#fff;border:1px solid #d5dfe6;color:#19577e;border-radius:3px}
