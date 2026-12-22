@@ -4,7 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print,torg12,template_tags,legacy_xls,print_styles
+import movement_print,torg12,template_tags,legacy_xls,print_styles,transport_print
 from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
@@ -400,7 +400,7 @@ def fields(s,c,d):
     stamp=s.times()
     values.extend([date(stamp)+' '+stamp[11:16],Decimal(sum(x['qty'] for x in d['items']))/1000])
     values.extend(date(meta.get(k)) if k.endswith('_date') else meta.get(k,'') for k in SHIPPING_TOKENS.values())
-    return dict(zip(FIXED,values)),org
+    return dict(zip(FIXED,values))|transport_print.fields(d),org
 
 def waybill_keys(source):
     return any(key in WAYBILL_FIELDS+WAYBILL_LINES for _,cells in source.values()

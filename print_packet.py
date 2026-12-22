@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-import acceptance_print, invoice_art
+import acceptance_print, invoice_art, transport_print
 import templates
 import workflow
 
@@ -14,7 +14,7 @@ FORMS={
     'order':(('order','Заказ покупателя'),('spec','Спецификация')),
     'invoice':(('invoice','Счёт на оплату'),('spec','Спецификация')),
     'shipment':(('waybill','ТОРГ-12 · книжная A4'),('movement','Расходная накладная'),
-                ('picking','Сборочный лист'),('upd','УПД · проект'),('landscape','ТОРГ-12 · альбомная'))+tuple(acceptance_print.FORMS.items()),
+                ('picking','Сборочный лист'),('upd','УПД · проект'),('landscape','ТОРГ-12 · альбомная'))+tuple(acceptance_print.FORMS.items())+((transport_print.FORM,transport_print.TITLE),),
     'return':(('movement','Возврат покупателя'),),
 }
 LIMIT=50
@@ -60,6 +60,7 @@ def options(s,c,source):
 
 def export(s,c,d,key):
     if key==invoice_art.FORM:return s.invoice_art_export(c,d)
+    if key==transport_print.FORM:return s.transport_export(c,d)
     if key in acceptance_print.FORMS:return s.supplemental_export(c,d,key)
     if key.startswith('layout-'):return templates.render(s,c,d,int(key[7:]))
     writers={'order':s.order_export,'invoice':s.invoice_export,'spec':s.specification_export,
@@ -94,7 +95,7 @@ def prepare(s,c,p):
     return [(key,count,export(s,c,s.get(c,ident),key)) for ident,key,count in selected]
 
 def print_data(books):
-    return [dict(form=key,copies=count,grid=workflow.print_grid(raw,custom=key.startswith('layout-') or key in acceptance_print.FORMS or key==invoice_art.FORM,images=key==invoice_art.FORM))
+    return [dict(form=key,copies=count,grid=workflow.print_grid(raw,custom=key.startswith('layout-') or key in acceptance_print.FORMS or key in (invoice_art.FORM,transport_print.FORM),images=key==invoice_art.FORM))
             for key,count,raw in books]
 
 def pdf(s,books):

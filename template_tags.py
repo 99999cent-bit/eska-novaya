@@ -5,6 +5,7 @@ import datetime as dt
 import re
 from decimal import Decimal
 from vat import round_ratio
+import transport_print
 from order_print import number_in_words, amount_in_words
 
 SCHEMA="""create table if not exists document_tag(
@@ -135,7 +136,7 @@ def profile(c,kind):
     fixed,line=standard(kind); fields=definitions(c,kind)
     for f in fields:
         fixed += [(expr,native(f),f['name']) for expr in aliases(f)]
-    return dict(fixed=tuple(dict.fromkeys([key for _,key,_ in fixed]+[native(f) for f in fields])),
+    return dict(fixed=tuple(dict.fromkeys([key for _,key,_ in fixed]+[native(f) for f in fields]+(list(transport_print.TOKENS) if kind=='shipment' else []))),
                 line=tuple(dict.fromkeys(key for _,key,_ in line)),
                 aliases={normalize(expr):key for expr,key,_ in fixed+line})
 

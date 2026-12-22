@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import acceptance_print, invoice_art, packet_presets
+import acceptance_print, invoice_art, packet_presets, transport_print
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -168,6 +168,7 @@ def present(c,d,full=False,reserve_totals=None):
   if d['kind']=='shipment':
    parties=with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d))
    r['waybill_review']=torg12.review(d,parties,UNIT_CODES)
+   r['transport_review']=transport_print.review(d)
   r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
   r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
@@ -329,6 +330,7 @@ def make(c,p):
   if fields['handover_date'] and fields['acceptance_date'] and fields['acceptance_date']<fields['handover_date']:
    raise Bad('Дата приёмки не может быть раньше даты передачи.')
   body['upd']=fields
+  body['transport']=transport_print.validate(app,p,old)
   same=old and (org,client)==(old['organization'],old['client'])
   body['shipment_snapshot']=(old.get('shipment_snapshot') if same else None) or shipment_snapshot(c,dict(organization=org,client=client,parent=parent))
  body['custom_values']=template_tags.document_values(app,c,kind,p,old)
@@ -340,6 +342,22 @@ def make(c,p):
  if (old or posted) and kind in MOVEMENTS and not h['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Не хватает товара на складе. Документ не сохранён.')
  workflow.history(c,id,('Изменён документ' if old else 'Создан документ')+(' · проведён' if posted and status!='cancel' else ' · без проведения'))
  return present(c,get(c,id),True)
+def update_transport(c,p):
+ ident=parse_id(p.get('id')); rec=get(c,ident)
+ if rec['kind']!='shipment' or rec['status']=='cancel':
+  raise Bad('Выберите действующую отгрузку.')
+ if type(p.get('rev')) is not int or rec['rev']!=p['rev']:
+  raise Bad('Отгрузка изменилась. Откройте её заново.')
+ if 'transport' not in p:raise Bad('Укажите данные перевозки.')
+ # Unlike document editing, this path never updates quantities, prices, parties,
+ # posting status, parent, snapshots, or even TORG-12 metadata.
+ values=transport_print.validate(app,p,rec)
+ body=json.loads(c.execute('select body from docs where id=?',(ident,)).fetchone()[0])
+ if body.get('transport')!=values:
+  body['transport']=values
+  c.execute('update docs set body=?,rev=rev+1 where id=?',(dump(body),ident))
+  workflow.history(c,ident,'Обновлены данные перевозки')
+ return present(c,get(c,ident),True)
 def update_invoice_snapshot(c,p):
  ident=parse_id(p.get('id')); rec=get(c,ident)
  if rec['kind']!='invoice' or positive(p.get('rev',0))!=rec['rev']:
@@ -419,6 +437,10 @@ def supplemental_export(c,d,form):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
   raise Bad('Эта форма доступна только из действующей проведённой отгрузки.')
  return acceptance_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,form)
+def transport_export(c,d):
+ if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
+  raise Bad('Проект данных перевозки доступен из действующей проведённой отгрузки.')
+ return transport_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
 def movement_export(c,d):
  if d['kind'] not in ('shipment','return'):raise Bad('Выберите отгрузку или возврат покупателя.')
  return templates.render(app,c,d,raw=templates.example(workbook,d['kind']))
@@ -482,6 +504,7 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/transport-data':r=update_transport(c,p)
        elif path=='/api/inventory':r=inventory.save(app,c,p)
        elif path in ('/api/inventory-apply','/api/inventory-reverse'):r=inventory.transition(app,c,p,path.endswith('reverse'))
        elif path=='/api/journal-view':r=journal_print.save_view(app,c,p)
@@ -543,6 +566,7 @@ def main():
        kind=path[len('/api/layout-example/'):]
        if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
        elif kind in acceptance_print.FORMS:raw=acceptance_print.layout_basis(workbook,kind)
+       elif kind==transport_print.FORM:raw=transport_print.layout_basis(workbook)
        elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
        else:raise Bad('Неизвестный вид документа.')
        filename+='-'+kind
@@ -595,7 +619,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,transportFields=transport_print.FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,transport=transport_print.TOKENS,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -634,6 +658,13 @@ def main():
        raw=invoice_art_export(c,d)
        if parts[4]=='print-invoice-art':return self.result(workflow.print_grid(raw,custom=True,images=True))
        return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="invoice-art-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4] in ('print-transport-draft','transport-draft-xlsx'):
+       query=up.parse_qs(up.urlparse(self.path).query)
+       if parse_id(query.get('rev',[''])[0])!=d['rev']:
+        raise Bad('Документ изменился. Откройте его заново.')
+       raw=transport_export(c,d)
+       if parts[4]=='print-transport-draft':return self.result(workflow.print_grid(raw,custom=True))
+       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="transport-draft-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4] in acceptance_print.ROUTES:
        query=up.parse_qs(up.urlparse(self.path).query)
        if parse_id(query.get('rev',[''])[0])!=d['rev']:

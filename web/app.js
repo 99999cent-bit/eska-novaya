@@ -537,6 +537,18 @@ function shipmentDetails(d){
    return '<td><input data-p="'+key+'" aria-label="'+title+' позиции '+(j+1)+'" value="'+esc(x[key]??'')+'"'+tail+'></td>';
  }).join('')+'</tr>').join('')+'</tbody></table></div></details>';
 }
+function transportDetails(d){
+ const fields=db.transportFields||[];
+ if(!fields.length)return '';
+ const review=d.transport_review||[];
+ return '<details class="formbox" id="transport-details"><summary>Данные перевозки · проект ТН</summary>'+
+ '<p class="muted">Для подготовки сведений к оформлению перевозки, не ЭТрН. Номер и дата ТН, отправитель и получатель задаются в реквизитах ТОРГ-12. Массу и места укажите для каждой позиции. Время — местное, без расчёта часовых поясов.</p>'+
+ (d.id?(review.length?'<details class="info"><summary>Не заполнены основные сведения · '+review.length+'</summary><ul>'+review.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></details>':'<p class="info">Основные сведения сохранены. Требуется проверка перевозчиком.</p>'):'')+
+ '<div class="fields">'+fields.map(([key,title,type,tag,max])=>label(esc(title),
+  type==='text'&&max>200?'<textarea data-transport="'+key+'" maxlength="'+max+'" rows="2">'+esc(d.transport?.[key]||'')+'</textarea>':
+  '<input data-transport="'+key+'" type="'+(['date','datetime-local'].includes(type)?type:'text')+'" '+(type==='money'?'inputmode="decimal" ':'')+'maxlength="'+max+'" value="'+esc(d.transport?.[key]||'')+'">',type==='text'&&max>200)).join('')+
+ '</div>'+(d.id&&d.status!=='cancel'?'<div class="bar">'+btn('save-transport','Сохранить только данные перевозки','primary')+'</div><p class="muted">Можно обновить эти сведения и после создания связанных документов. Остальные поля отгрузки не меняются.</p>':'')+'</details>';
+}
 function updDetails(d){
  const fields=[['handover_date','Дата передачи','date'],['acceptance_date','Дата приёмки','date'],
   ['sender_responsible','Ответственный со стороны продавца','text'],['buyer_responsible','Ответственный со стороны покупателя','text'],
@@ -922,7 +934,7 @@ presetBox.addEventListener('submit',async e=>{
  finally{state.busy=false;unlock()}
 });
 async function printForm(d,type){
- const supplemental=['acceptance','goods-receipt','invoice-art'].includes(type);
+ const supplemental=['acceptance','goods-receipt','invoice-art','transport-draft'].includes(type);
  const id=d.id,rev=d.rev;
  const valid=()=>!supplemental||(draft?.id===id&&draft.rev===rev&&!dirty());
  const grid=await api('/api/docs/'+id+'/print-'+type+(supplemental?'?rev='+rev:''));
@@ -1095,7 +1107,7 @@ function doc(){
  const picking=db.layoutInfo&&canPrint&&k==='shipment'
   ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
  const supplemental=db.layoutInfo&&canPrint&&k==='shipment'
-  ?[['acceptance','Акт приёма-передачи'],['goods-receipt','Товарный чек']].map(([key,title])=>
+  ?[['acceptance','Акт приёма-передачи'],['goods-receipt','Товарный чек'],['transport-draft','Транспортная накладная · проект данных']].map(([key,title])=>
    '<a class="btn" href="/api/docs/'+d.id+'/'+key+'-xlsx?rev='+d.rev+'" download data-saved-export>'+title+' · Excel</a>'+btn('print-'+key,title+' · Печать')).join(''):'';
  const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
  const labels=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment'].includes(k)
@@ -1120,7 +1132,7 @@ function doc(){
  (['order','purchase','invoice','supplier_invoice'].includes(k)?label(k==='order'?'План. дата отгрузки':k==='purchase'?'План. дата приёмки':'Срок оплаты',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
- (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d)+updDetails(d):'')+
+ (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+
  (d.id?btn('detail','Задачи '+(db.tasks||[]).filter(t=>t.doc===d.id&&!t.done).length,'','data-detail="tasks" role="tab" aria-selected="'+(detail==='tasks')+'"')+btn('detail','События','','data-detail="events" role="tab" aria-selected="'+(detail==='events')+'"'):'')+'</div>'+
@@ -1280,11 +1292,11 @@ function layouts(){
  packetSetup+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
- (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a>':'')+
+ (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a><a class="btn" href="/api/layout-example/transport-draft" download>Основа проекта ТН</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
  '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
  '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
- '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для каждой позиции повторяется одна строка либо блок с явными маркерами цикла.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+tagDictionary(info)+
+ '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для каждой позиции повторяется одна строка либо блок с явными маркерами цикла.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div><p>Поля подготовки транспортной накладной ЭСКА</p><div class="tags">'+tokens(info.transport||[])+'</div>':''))+'</details>'+tagDictionary(info)+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
 const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
@@ -1496,6 +1508,7 @@ function onInput(e){
  if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
  if(t.matches('#custom-tag-form select[name=type]')){$('#tag-default').innerHTML=tagInput(t.value,'','name="default_value" aria-label="По умолчанию"');return;}
  if(draft&&t.dataset.customTag){(draft.custom_values??={})[t.dataset.customTag]=t.value;return;}
+ if(draft?.kind==='shipment'&&t.dataset.transport){(draft.transport??={})[t.dataset.transport]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
@@ -1634,6 +1647,17 @@ document.addEventListener('click',async e=>{
    const x=await api('/api/invoice-requisites',{id:draft.id,rev:draft.rev});await refresh();
    draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Реквизиты обновлены');
   }
+  else if(a==='save-transport'){
+   if(!draft?.id||draft.kind!=='shipment')return;
+   const withoutTransport=x=>JSON.stringify({...x,transport:undefined});
+   if(withoutTransport(draft)!==withoutTransport(JSON.parse(snapshot))){
+    notice('Изменены и другие поля отгрузки. Сначала сохраните или отмените эти изменения.');return;
+   }
+   pending=true;err='';
+   const saved=await api('/api/transport-data',{id:draft.id,rev:draft.rev,transport:draft.transport||{}});
+   draft=fromSaved(saved);snapshot=JSON.stringify(draft);await refresh();render();
+   $('#transport-details').open=true;notice('Данные перевозки сохранены');
+  }
   else if(a==='save'){
    pending=true;err='';b.disabled=true;await ensureSaved();notice('Документ сохранён');render();
   }
@@ -1645,11 +1669,11 @@ document.addEventListener('click',async e=>{
    if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте его заново.');
    await printGrid(grid,'layout-'+layout);
   }
-  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-goods-receipt','print-invoice-art'].includes(a)){
+  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-goods-receipt','print-invoice-art','print-transport-draft'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
    if(dirty()){notice('Сначала сохрани изменения.');return;}
    const d=draft;
-   const name=({'print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
+   const name=({'print-transport-draft':'transport-draft','print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
    if(name){pending=true;await printForm(a==='print-deal'?docsById(b.dataset.id):d,name);return}
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
