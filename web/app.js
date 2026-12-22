@@ -542,6 +542,127 @@ function updDetails(d){
  return '<details class="formbox"><summary>Реквизиты проекта УПД</summary><p class="muted">Печатный проект со статусом 2. ЭДО, прослеживаемость и электронная подпись не поддерживаются.</p><div class="fields">'+
  fields.map(([key,title,type])=>label(title,'<input type="'+type+'" data-upd="'+key+'" value="'+esc(d.upd?.[key]||'')+'">')).join('')+'</div></details>';
 }
+const labelsBox=document.createElement('dialog');
+labelsBox.id='label-print';
+labelsBox.setAttribute('aria-labelledby','label-title');
+document.body.append(labelsBox);
+let labelsSource=null,labelData=null;
+const catalogLabels=new Set();
+function labelRows(){
+ return Array.from(labelsBox.querySelectorAll('.label-choice')).filter(el=>el.querySelector('[type=checkbox]').checked)
+  .map(el=>({key:Number(el.dataset.key),copies:Number(el.querySelector('[type=number]').value)}));
+}
+function updateLabels(){
+ const form=labelsBox.querySelector('form');
+ const thermal=form.elements.format.value==='thermal';
+ if(!thermal)form.elements.paper.value='a4';
+ form.elements.paper.disabled=!thermal;
+ const rows=labelRows(),count=rows.reduce((s,r)=>s+r.copies,0);
+ let invalid=!rows.length||count>labelData.limit||rows.some(r=>!Number.isInteger(r.copies)||r.copies<1);
+ for(const el of labelsBox.querySelectorAll('.label-choice')){
+  const row=labelData.rows.find(r=>r.key===Number(el.dataset.key)),checked=el.querySelector('[type=checkbox]').checked;
+  el.querySelector('[type=number]').disabled=!checked;
+  el.querySelector('.label-error').hidden=!thermal||!row.error;
+  el.classList.toggle('label-invalid',thermal&&checked&&!!row.error);
+  if(thermal&&checked&&row.error)invalid=true;
+ }
+ form.querySelector('output').textContent='Экземпляров: '+(Number.isFinite(count)?count:0)+' из '+labelData.limit;
+ form.querySelector('[type=submit]').disabled=invalid||pending;
+}
+async function openLabels(source,format='price'){
+ if(dirty())throw Error('Сначала сохраните документ.');
+ const data=await api('/api/label-options',source);
+ labelsSource=source;labelData=data;
+ main.querySelector('details.menu[open]')?.removeAttribute('open');
+ labelsBox.innerHTML='<form><header><h2 id="label-title">Печать ценников и этикеток</h2><button type="button" data-label="close" aria-label="Закрыть">×</button></header>'+
+ '<div class="label-settings"><label>Вид <select name="format">'+opt([['price','Ценник 70 × 49,5 мм'],['thermal','Этикетка 58 × 40 мм']],format)+'</select></label>'+
+ '<label>Бумага <select name="paper">'+opt([['a4','A4'],['roll','Термолента 58 × 40 мм']],format==='thermal'?'roll':'a4')+'</select></label></div>'+
+ '<p class="muted">'+(source.doc?'Цена за единицу рассчитана из сохранённого итога строки с учётом скидки и НДС.':'Цена берётся из текущего справочника.')+'</p>'+
+ '<div class="bar"><button type="button" data-label="one">По одному</button>'+
+ (source.doc?'<button type="button" data-label="quantity">По количеству в документе</button>':'')+
+ '<button type="button" data-label="all">Выбрать все</button><button type="button" data-label="none">Снять все</button></div>'+
+ '<div class="label-scroll">'+data.rows.map(r=>'<div class="label-choice" data-key="'+r.key+'"><label><input type="checkbox" checked aria-label="Выбрать позицию '+r.key+'"><span>'+esc(r.name)+'<small>'+esc(r.sku||'')+' · '+money(r.price)+' ₽ / '+esc(r.unit)+' · '+esc(r.barcode||'Без штрихкода')+'</small><small class="label-error" hidden>'+esc(r.error)+'</small></span></label>'+
+ '<input aria-label="Экземпляры позиции '+r.key+'" type="number" min="1" max="'+data.limit+'" step="1" value="1"></div>').join('')+'</div>'+
+ '<footer><output aria-live="polite"></output><div role="alert"></div><div class="bar"><button type="submit" class="primary">Распечатать</button><button type="button" data-label="close">Отмена</button></div>'+
+ '<p class="muted">Укажите масштаб 100 % и отключите колонтитулы в диалоге печати. Для рулонного принтера задайте размер бумаги 58 × 40 мм.</p></footer></form>';
+ labelsBox.showModal();updateLabels();
+}
+labelsBox.addEventListener('input',updateLabels);
+labelsBox.addEventListener('cancel',e=>{if(pending)e.preventDefault()});
+labelsBox.addEventListener('click',e=>{
+ const action=e.target.closest('[data-label]')?.dataset.label;
+ if(!action||pending)return;
+ if(action==='close'){labelsBox.close();return;}
+ const lines=Array.from(labelsBox.querySelectorAll('.label-choice'));
+ const alert=labelsBox.querySelector('[role=alert]');
+ alert.textContent='';
+ if(action==='quantity'&&lines.some(el=>el.querySelector('[type=checkbox]').checked&&labelData.rows.find(r=>r.key===Number(el.dataset.key)).qty%1000)){
+  alert.textContent='Есть дробные количества. Задайте число экземпляров вручную.';return;
+ }
+ for(const el of lines){
+  const check=el.querySelector('[type=checkbox]'),input=el.querySelector('[type=number]');
+  if(action==='all'||action==='none')check.checked=action==='all';
+  else if(action==='one')input.value=1;
+  else if(action==='quantity'&&check.checked)input.value=labelData.rows.find(r=>r.key===Number(el.dataset.key)).qty/1000;
+ }
+ updateLabels();
+});
+function labelElement(row,format,company){
+ const el=document.createElement('article');
+ el.className='label-card '+format;
+ function add(cls,value){
+  const node=document.createElement('div');node.className=cls;node.textContent=value;el.append(node);return node;
+ }
+ if(format==='price')add('label-company',company);
+ const title=add('label-name',row.name);
+ if(row.name.length>110)title.classList.add('long-name');
+ if(format==='price'){
+  add('label-sku',row.sku?'Арт. '+row.sku:'');
+  add('label-price',money(row.price)+' ₽');
+  add('label-unit','за '+row.unit);
+ }else{
+  add('label-sku',row.sku?'Арт. '+row.sku:'');
+  const code=add('printed-code','');
+  code.setAttribute('aria-label',row.symbology+' '+row.barcode);
+  if(row.symbology==='EAN-8')code.classList.add('ean8');
+  for(const [i,v] of Array.from(row.modules).entries()){
+   if(v==='1'){
+    const bar=document.createElement('i');
+    bar.style.left=(i*100/row.modules.length)+'%';
+    bar.style.width=(100/row.modules.length)+'%';
+    code.append(bar);
+   }
+  }
+  add('label-code-text',row.barcode);
+ }
+ return el;
+}
+function printLabels(data){
+ const per=data.paper==='roll'?1:data.format==='price'?10:18;
+ const pages=document.createDocumentFragment();
+ let count=0,page;
+ for(const row of data.rows)for(let i=0;i<row.copies;i++){
+  if(count++%per===0){
+   page=document.createElement('section');
+   page.className='label-sheet '+data.paper+' '+data.format;
+   pages.append(page);
+  }
+  page.append(labelElement(row,data.format,data.company));
+ }
+ $('#paper').replaceChildren(pages);
+ labelsBox.close();window.print();
+}
+labelsBox.addEventListener('submit',async e=>{
+ e.preventDefault();if(pending)return;
+ const form=e.target;
+ pending=true;updateLabels();
+ try{
+  const result=await api('/api/label-print',{...labelsSource,token:labelData.token,format:form.elements.format.value,paper:form.elements.paper.value,rows:labelRows()});
+  printLabels(result);
+ }catch(ex){form.querySelector('[role=alert]').textContent=ex.message}
+ finally{pending=false;updateLabels()}
+});
+
 const packetBox=document.createElement('dialog');
 packetBox.id='print-packet';
 packetBox.setAttribute('aria-labelledby','packet-title');
@@ -721,7 +842,9 @@ function doc(){
  const picking=db.layoutInfo&&canPrint&&k==='shipment'
   ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
  const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
- const setup=packet+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
+ const labels=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment'].includes(k)
+  ?btn('print-labels','Ценники 70 × 49,5 мм','','data-format="price"')+btn('print-labels','Этикетки 58 × 40 мм','','data-format="thermal"'):'';
+ const setup=packet+labels+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
  const printMenu=(canPrint?customPrint(d):'')+movement+picking+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
@@ -759,12 +882,14 @@ function invoiceReqStatus(d){
 function directory(){
  const isCat=section!=='clients', isStock=section==='stock', list=isCat?db.catalog:db.clients;
  const make=section==='catalog'?catalogForm:clientForm, rec=section==='clients'&&clientForm&&clientForm.id?clientForm:{};
+ if(isCat)for(const id of catalogLabels)if(!list.some(x=>x.id===id))catalogLabels.delete(id);
+ const pick=isCat&&db.layoutInfo?btn('catalog-labels','Ценники и этикетки ('+catalogLabels.size+')','',catalogLabels.size?'':'disabled'):'';
  const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
  (isCat?'<label>Артикул <input name="sku"></label><label>Штрихкод <input name="barcode" maxlength="100"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
- return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>')+'</div>'+show+
- '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
- list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
+ return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick)+'</div>'+show+
+ '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?(db.layoutInfo?'<th><input type="checkbox" id="catalog-label-all" aria-label="Выбрать все товары" '+(list.length&&list.every(x=>catalogLabels.has(x.id))?'checked':'')+'></th>':'')+'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
+ list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
 }
 
@@ -888,6 +1013,13 @@ function render(){
  if(!draft&&db.titles[section])bindColumns();
 }
 function onInput(e){
+ const subject=e.target;
+ if(subject.matches('#catalog-label-all,[data-label-product]')){
+  if(subject.id==='catalog-label-all'){catalogLabels.clear();if(subject.checked)db.catalog.forEach(x=>catalogLabels.add(x.id))}
+  else if(subject.checked)catalogLabels.add(Number(subject.dataset.labelProduct));
+  else catalogLabels.delete(Number(subject.dataset.labelProduct));
+  render();return;
+ }
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
  if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
  if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
@@ -926,6 +1058,11 @@ document.addEventListener('click',async e=>{
   else if(a==='new'){openedPage=section;draft=empty(section);snapshot=JSON.stringify(draft);detail='items';err='';render();}
   else if(a==='open')await openDoc(b.dataset.id);
   else if(a==='close')go(draft?.kind||openedPage||section);
+  else if(a==='print-labels'||a==='catalog-labels'){
+   pending=true;
+   try{await openLabels(a==='print-labels'?{doc:draft.id,rev:draft.rev}:{products:[...catalogLabels]},b.dataset.format)}
+   finally{pending=false;if(labelsBox.open)updateLabels()}
+  }
   else if(a==='packet'){pending=true;await openPacket()}
   else if(a==='journal-setup'){
    journalOrigin={section,active,pageIndex,query,criteria,filtersOn,sortKey,sign,selection:new Set(selection)};

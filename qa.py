@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as td:
    def btn(n):return p.get_by_role('button',name=n,exact=True)
    expect(p.get_by_role('heading',name='Заказы покупателей')).to_be_visible()
    btn('Товары').click();btn('+ Товар').click();p.get_by_label('Наименование',exact=True).fill('Образец ESKA');p.get_by_label('Артикул').fill('N-1');p.get_by_label('Цена продажи, ₽').fill('1000');btn('Сохранить').click()
-   expect(p.get_by_role('cell',name='Образец ESKA')).to_be_visible()
+   expect(p.get_by_role('cell',name='Образец ESKA',exact=True)).to_be_visible()
    btn('CRM').click();btn('+ Контрагент').click();p.get_by_label('Наименование',exact=True).fill('ООО Тест');p.get_by_label('Адрес доставки').fill('Тестовая ул., 5');btn('Сохранить').click()
    expect(p.get_by_role('cell',name='ООО Тест')).to_be_visible()
    pid=req('api/data')['catalog'][0]['id']; cid=req('api/data')['clients'][0]['id']

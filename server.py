@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates, import_export, journal_print, print_packet
+import sys, workflow, templates, import_export, journal_print, print_packet, label_print
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -448,6 +448,9 @@ def main():
       if not 0<n<=1000000:return self.result({'error':'Слишком большой запрос.'},413)
       p=json.loads(self.rfile.read(n)); 
       if not isinstance(p,dict):raise Bad('Некорректный запрос.')
+      if path in ('/api/label-options','/api/label-print'):
+       c.execute('begin')
+       return self.result((label_print.options if path.endswith('options') else label_print.prepare)(app,c,p))
       if path in ('/api/packet-pdf','/api/packet-print'):
        c.execute('begin')
        books=print_packet.prepare(app,c,p)

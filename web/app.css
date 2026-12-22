@@ -129,3 +129,43 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
 
 .menu .dropdown button.list-layout{white-space:normal;overflow-wrap:anywhere;max-width:min(310px,80vw);height:auto;text-align:left}
 .layout-move{cursor:grab;display:inline-block;padding:6px;color:var(--blue)}.layout-move:active{cursor:grabbing}
+
+#label-print{width:min(720px,94vw);max-height:92dvh;border:1px solid var(--border);border-radius:8px;padding:18px}
+#label-print header{display:flex;align-items:center;justify-content:space-between}
+#label-print h2{margin:0;font-size:18px}
+#label-print label{font-size:13px;font-weight:normal}
+#label-print form{display:grid;gap:12px}
+.label-settings{display:flex;gap:10px;flex-wrap:wrap}
+.label-settings label{display:grid;gap:5px;flex:1}
+.label-scroll{max-height:40vh;overflow:auto;border:1px solid var(--border);border-radius:5px}
+.label-choice{display:grid;grid-template-columns:1fr 76px;align-items:center;padding:9px;gap:10px;border-bottom:1px solid var(--border)}
+.label-choice label{display:flex;align-items:flex-start;gap:7px;min-width:0;overflow-wrap:anywhere}
+.label-choice small{display:block;color:var(--muted);margin-top:4px}
+.label-choice .label-error{color:#a12727}
+.label-choice .label-error[hidden]{display:none}
+.label-choice.label-invalid{background:#fff1f0}
+#label-print footer [role=alert]{color:#a12727}
+@media print{
+ @page labelA4{size:A4 portrait;margin:10mm}
+ @page labelRoll{size:58mm 40mm;margin:0}
+ #label-print{display:none!important}
+ #paper .label-sheet{display:grid;justify-content:center;align-content:start;page:labelA4;break-after:page;gap:0}
+ #paper .label-sheet:last-child{break-after:auto}
+ #paper .label-sheet.a4.price{grid-template-columns:repeat(2,70mm);grid-auto-rows:49.5mm}
+ #paper .label-sheet.a4.thermal{grid-template-columns:repeat(3,58mm);grid-auto-rows:40mm}
+ #paper .label-sheet.roll{page:labelRoll;width:58mm;height:40mm;grid-template-columns:58mm;grid-auto-rows:40mm}
+ #paper .label-card{box-sizing:border-box;overflow:hidden;break-inside:avoid;color:#111;background:white;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.13;font-family:Arial,sans-serif;overflow-wrap:anywhere}
+ #paper .label-card.price{width:70mm;height:49.5mm;border:.25mm solid #333;padding:2mm;gap:1mm}
+ #paper .label-card.thermal{width:58mm;height:40mm;padding:2mm;gap:.6mm}
+ #paper .label-company,#paper .label-sku,#paper .label-unit{font-size:8pt;max-width:100%}
+ #paper .label-name{font-size:10pt;font-weight:bold;max-width:100%}
+ #paper .label-name.long-name{font-size:7pt}
+ #paper .thermal .label-name{font-size:8pt}
+ #paper .thermal .label-name.long-name{font-size:6pt}
+ #paper .thermal .label-sku{font-size:6pt}
+ #paper .label-price{font-size:24pt;font-weight:bold;letter-spacing:-.3pt}
+ #paper .printed-code{width:54mm;height:12mm;position:relative;flex-shrink:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ #paper .printed-code.ean8{width:48mm}
+ #paper .printed-code i{position:absolute;height:100%;top:0;background:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ #paper .label-code-text{font:8pt monospace;letter-spacing:.1pt}
+}
