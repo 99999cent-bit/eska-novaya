@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
 from shipment_print import SHIPMENT_FIELDS, waybill_workbook, specification_workbook
+from upd_print import UPD_FIELDS, upd_workbook
 from vat import MODES, RATES, KINDS as VAT_KINDS, vat_mode, line_amount
 ROOT=Path(__file__).resolve().parent
 TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
@@ -270,6 +271,14 @@ def make(c,p):
   raw=p.get('shipping',old.get('shipping',{}) if old else {})
   if not isinstance(raw,dict):raise Bad('Некорректные поля накладной.')
   body['shipping']={key:txt(raw,key,450) for key,_ in SHIPMENT_FIELDS}
+  upd=p.get('upd',old.get('upd',{}) if old else {})
+  if not isinstance(upd,dict):raise Bad('Некорректные поля УПД.')
+  fields={key:txt(upd,key,450) for key,_ in UPD_FIELDS}
+  for key in ('handover_date','acceptance_date'):
+   fields[key]=valid_date(fields[key])
+  if fields['handover_date'] and fields['acceptance_date'] and fields['acceptance_date']<fields['handover_date']:
+   raise Bad('Дата приёмки не может быть раньше даты передачи.')
+  body['upd']=fields
   same=old and (org,client)==(old['organization'],old['client'])
   body['shipment_snapshot']=(old.get('shipment_snapshot') if same else None) or shipment_snapshot(c,dict(organization=org,client=client,parent=parent))
  body=dump(body)
@@ -336,6 +345,9 @@ def waybill_export(c,d):
  if d['kind']!='shipment':raise Bad('ТОРГ-12 формируется из отгрузки.')
  if not d['posted'] or d['status']=='cancel':raise Bad('Проведите отгрузку перед выгрузкой ТОРГ-12.')
  return waybill_workbook(d,d.get('shipment_snapshot') or shipment_snapshot(c,d),workbook)
+def upd_export(c,d):
+ if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':raise Bad('Проект УПД можно выгрузить только из проведённой отгрузки.')
+ return upd_workbook(d,d.get('shipment_snapshot') or shipment_snapshot(c,d),workbook)
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -429,8 +441,8 @@ def main():
        return self.send(order_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="order-form-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='invoice-xlsx':
        return self.send(invoice_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="invoice-form-{d["num"]:05}.xlsx"'})
-      if len(parts)==5 and parts[4] in ('spec-xlsx','waybill-xlsx'):
-       key=parts[4]; report=waybill_export if key=='waybill-xlsx' else specification_export
+      if len(parts)==5 and parts[4] in ('spec-xlsx','waybill-xlsx','upd-xlsx'):
+       key=parts[4]; report={'waybill-xlsx':waybill_export,'spec-xlsx':specification_export,'upd-xlsx':upd_export}[key]
        return self.send(report(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{key}-{d["num"]:05}.xlsx"'})
      return self.result({'error':'Не найдено.'},404)
    except (ValueError,UnicodeError,sqlite3.IntegrityError) as e:

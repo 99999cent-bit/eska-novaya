@@ -4,8 +4,8 @@ import base64, json, sqlite3, sys
 import server as s
 
 ROOT=Path(__file__).resolve().parent
-def action(c,kind,qty,client=1,parent=None,reserve=False,pid=1,price='450',amount=''):
- return s.make(c,dict(kind=kind,items=[dict(product=pid,qty=qty,price=price)],client=client,parent=parent,reserve=reserve,posted=True,
+def action(c,kind,qty,client=1,parent=None,reserve=False,pid=1,price='450',amount='',vat_rate=''):
+ return s.make(c,dict(kind=kind,items=[dict(product=pid,qty=qty,price=price,vat_rate=vat_rate)],client=client,parent=parent,reserve=reserve,posted=True,
       date='2026-12-21T11:30',due='2026-12-24',amount=amount,address='Тестовый адрес доставки' if kind!='receipt' else '',comment='Демонстрационные данные'))
 def model():
  with sqlite3.connect(':memory:') as c:
@@ -22,16 +22,18 @@ def model():
   shipment=action(c,'shipment',2,parent=invoice['id'])
   action(c,'payment',0,parent=invoice['id'],amount='450')
   action(c,'return',1,parent=shipment['id'])
-  action(c,'order',3,pid=2,price='350')
+  vat_order=s.make(c,dict(kind='order',items=[dict(product=2,qty='3',price='350',vat_rate='22')],client=1,posted=True,
+      date='2026-12-21T11:30',due='2026-12-24',vat_mode='added',address='Тестовый адрес доставки',comment='Демонстрационные данные: НДС сверх цены'))
+  action(c,'invoice',3,parent=vat_order['id'],pid=2,price='350',vat_rate='22')
   h=s.settings(c);h.update(line_reserve=True,protect_reserve=True)
   rows=s.documents(c)
-  return dict(specs={x['id']:base64.b64encode(s.specification_export(c,x)).decode() for x in rows if x['kind'] in ('order','invoice')},waybills={x['id']:base64.b64encode(s.waybill_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},invoices={x['id']:base64.b64encode(s.invoice_export(c,x)).decode() for x in rows if x['kind']=='invoice'},forms={x['id']:base64.b64encode(s.order_export(c,x)).decode() for x in rows if x['kind']=='order'},state=dict(settings=h,catalog=s.balances_for(c,h['warehouse']),clients=[s.client_record(c,x[0]) for x in c.execute('select id from clients')],docs=[s.present(c,x) for x in rows],titles=s.TITLES,child={k:sorted(v) for k,v in s.CHILD.items()}), docs={x['id']:s.present(c,x,True) for x in rows}, xlsx={x['id']:base64.b64encode(s.workbook(s.export_rows(c,x))).decode() for x in rows})
+  return dict(upds={x['id']:base64.b64encode(s.upd_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},specs={x['id']:base64.b64encode(s.specification_export(c,x)).decode() for x in rows if x['kind'] in ('order','invoice')},waybills={x['id']:base64.b64encode(s.waybill_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},invoices={x['id']:base64.b64encode(s.invoice_export(c,x)).decode() for x in rows if x['kind']=='invoice'},forms={x['id']:base64.b64encode(s.order_export(c,x)).decode() for x in rows if x['kind']=='order'},state=dict(settings=h,catalog=s.balances_for(c,h['warehouse']),clients=[s.client_record(c,x[0]) for x in c.execute('select id from clients')],docs=[s.present(c,x) for x in rows],titles=s.TITLES,child={k:sorted(v) for k,v in s.CHILD.items()}), docs={x['id']:s.present(c,x,True) for x in rows}, xlsx={x['id']:base64.b64encode(s.workbook(s.export_rows(c,x))).decode() for x in rows})
 
 def build(dest):
  data=json.dumps(model(),ensure_ascii=False,separators=(',',':')).replace('<','\\u003c')
  css=(ROOT/'web/app.css').read_text() + '\n#demo-banner{margin:0;padding:10px var(--pad);background:#fff3ce;color:#574003;border-bottom:1px solid #e8d99a;line-height:1.45}@media print{#demo-banner{display:none}}'
  js=(ROOT/'web/app.js').read_text()
- js=js.replace('fetch(', 'demoFetch(').replace("if(['http:','https:'].includes(location.protocol)){","{").replace('Тестовая версия · отдельная база','Демо 0.6-dev · только просмотр')
+ js=js.replace('fetch(', 'demoFetch(').replace("if(['http:','https:'].includes(location.protocol)){","{").replace('Тестовая версия · отдельная база','Демо 0.7-dev · только просмотр')
  js=js.replace('''href="/api/docs/'+d.id+'/xlsx" download''',
                '''href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'+DEMO.xlsx[d.id]+'" download="eska-data.xlsx"''')
  js=js.replace('''href="/api/docs/'+d.id+'/order-xlsx" download''',
@@ -42,12 +44,14 @@ def build(dest):
                '''href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'+DEMO.specs[d.id]+'" download="eska-specification.xlsx"''')
  js=js.replace('''href="/api/docs/'+d.id+'/waybill-xlsx" download''',
                '''href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'+DEMO.waybills[d.id]+'" download="eska-torg-12.xlsx"''')
+ js=js.replace('''href="/api/docs/'+d.id+'/upd-xlsx" download''',
+               '''href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'+DEMO.upds[d.id]+'" download="eska-upd-draft.xlsx"''')
  anchor=" (detail==='items'?lines():linked())+"
  assert anchor in js and 'DEMO.xlsx[d.id]' in js and 'DEMO.forms[d.id]' in js and 'DEMO.invoices[d.id]' in js
  key="'<h1>'+esc(active)+'</h1><p class=\"info\">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');"
  assert key in js
  js=js.replace(key,key+"""
- const readonly='[data-key], [data-p], [data-ship], [data-act="save"], [data-act="new"], [data-act="dir-add"], [data-act="dir-edit"], [data-act="refresh-invoice-req"], [data-act="add"], [data-act="del"], [data-act="clear-reserve"], [data-act="child"], #settings button';
+ const readonly='[data-key], [data-p], [data-ship], [data-upd], [data-act="save"], [data-act="new"], [data-act="dir-add"], [data-act="dir-edit"], [data-act="refresh-invoice-req"], [data-act="add"], [data-act="del"], [data-act="clear-reserve"], [data-act="child"], #settings button';
  for(const control of main.querySelectorAll(readonly))control.disabled=true;
  if(draft && draft.links?.length>1 && detail==='items'){
   const note=document.createElement('p');note.className='muted';
@@ -72,7 +76,7 @@ async function demoFetch(path,opts={}){
 }
 """
  html=(ROOT/'web/index.html').read_text().replace('<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>','<style>'+css+'</style>')
- html=html.replace('<body>','<body><p id="demo-banner"><strong>ESKA Новая 0.6-dev · демонстрация.</strong> Данные вымышлены. Можно открыть документы и посмотреть их связи, остатки и настройки. Изменения не сохраняются.</p>')
+ html=html.replace('<body>','<body><p id="demo-banner"><strong>ESKA Новая 0.7-dev · демонстрация.</strong> Данные вымышлены. Можно открыть документы и посмотреть их связи, остатки и настройки. Для ТОРГ‑12 откройте отгрузку № 00001, для примера НДС — заказ № 00002. Изменения не сохраняются.</p>')
  html=html.replace('</body>','<script>\nconst DEMO='+data+';\n'+api+'\n'+js+'\n</script></body>')
  dest.parent.mkdir(parents=True,exist_ok=True)
  dest.write_text(html)

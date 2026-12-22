@@ -180,6 +180,13 @@ function shipmentDetails(d){
    return '<td><input data-p="'+key+'" aria-label="'+title+' позиции '+(j+1)+'" value="'+esc(x[key]??'')+'"'+tail+'></td>';
  }).join('')+'</tr>').join('')+'</tbody></table></div></details>';
 }
+function updDetails(d){
+ const fields=[['handover_date','Дата передачи','date'],['acceptance_date','Дата приёмки','date'],
+  ['sender_responsible','Ответственный со стороны продавца','text'],['buyer_responsible','Ответственный со стороны покупателя','text'],
+  ['transfer_notes','Иные сведения о передаче','text'],['acceptance_notes','Иные сведения о приёмке','text']];
+ return '<details class="formbox"><summary>Реквизиты проекта УПД</summary><p class="muted">Печатный проект со статусом 2. ЭДО, прослеживаемость и электронная подпись не поддерживаются.</p><div class="fields">'+
+ fields.map(([key,title,type])=>label(title,'<input type="'+type+'" data-upd="'+key+'" value="'+esc(d.upd?.[key]||'')+'">')).join('')+'</div></details>';
+}
 function doc(){
  const d=draft,k=d.kind,title=db.titles[k], can=(db.child[k]||[]);
  document.title=title+' · ESKA Новая';
@@ -188,7 +195,8 @@ function doc(){
  const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download data-saved-export>Счёт на оплату · Excel</a>':'';
  const specPrint=['order','invoice'].includes(k)?'<a class="btn" href="/api/docs/'+d.id+'/spec-xlsx" download data-saved-export>Спецификация · Excel</a>':'';
  const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a>':'';
- const printMenu=orderPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const updPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/upd-xlsx" download data-saved-export>УПД · проект Excel</a>':'';
+ const printMenu=orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -202,7 +210,7 @@ function doc(){
  (k==='order'?label('План. дата отгрузки',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',k==='receipt')+'</div>'+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
- (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d):'')+
+ (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',k==='payment'?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+'</div>'+
  (detail==='items'?lines():linked())+
@@ -236,6 +244,7 @@ function render(){
 }
 function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
+ if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
  if(key){
