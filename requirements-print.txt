@@ -1,0 +1,2 @@
+# Optional image upload for the facsimile invoice variant.
+Pillow>=11.3,<13

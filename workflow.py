@@ -186,7 +186,7 @@ def waybill_pages(page,widths,ns,formats=None,visual=None):
     return dict(pages=pages,widths=[round(w*100/sum(widths),4) for w in widths],
                 landscape=page.find(ns+'pageSetup').get('orientation')=='landscape')
 
-def print_grid(data,custom=False):
+def print_grid(data,custom=False,images=False):
     """Read our own styled XLSX to keep browser print and export on the same data."""
     from io import BytesIO
     from zipfile import ZipFile
@@ -213,6 +213,9 @@ def print_grid(data,custom=False):
             for field in book.iter(ns+'definedName'):
                 if field.get('name')=='_xlnm.Print_Titles':
                     grid['titles']=[int(n.strip('$')) for n in field.text.split('!')[-1].split(':')]
+            if images:
+                from invoice_art import grid_images
+                grid['images']=grid_images(z)
             return grid
     if len(widths)>26:return waybill_pages(page,widths,ns,formats)
     def col(ref):

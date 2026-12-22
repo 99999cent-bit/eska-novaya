@@ -185,3 +185,7 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
 .tag-list{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,3fr);gap:8px 12px;margin:12px 0}
 .tag-list dt,.tag-list dd{margin:0;padding:6px;border-bottom:1px solid #d5dfe6;overflow-wrap:anywhere;min-width:0}
 @media(max-width:600px){.tag-list{grid-template-columns:1fr;gap:0}.tag-list dt{border:0;font-weight:600}.tag-list dd{padding-bottom:12px}}
+.invoice-art-form{margin:12px 0;max-width:540px}
+.invoice-art-form h3{margin:0}
+.invoice-art-preview{display:block;max-width:180px;max-height:110px;object-fit:contain;background:#fff;border:1px solid var(--border)}
+#paper .invoice-art-print{display:block;object-fit:contain;max-width:100%;margin:2pt}

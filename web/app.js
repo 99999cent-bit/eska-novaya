@@ -290,7 +290,7 @@ async function exportJournal(print,asShown=false,layout=null){
  const payload={kind:section,rows};
  if(layout)Object.assign(payload,{layout:layout.id,layoutRev:layout.rev});
  if(asShown)payload.viewRev=viewSettings().rev;
- if(print){printGrid(await api('/api/journal-print',payload),'journal');return}
+ if(print){await printGrid(await api('/api/journal-print',payload),'journal');return}
  const response=await fetch('/api/journal-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
  if(!response.ok)throw Error((await response.json()).error||'Не удалось получить журнал.');
  const a=document.createElement('a');
@@ -752,7 +752,9 @@ packetBox.addEventListener('submit',async e=>{
      pages.append(group);
     }
    }
-   $('#paper').replaceChildren(pages);packetBox.close();window.print();
+   $('#paper').replaceChildren(pages);await printImagesReady();
+   if(request!==packetRequest||!packetBox.open)return;
+   packetBox.close();window.print();
   }
  }catch(ex){
   if(packetRequest===request&&ex.name!=='AbortError'){
@@ -763,10 +765,12 @@ packetBox.addEventListener('submit',async e=>{
  }
 });
 async function printForm(d,type){
- const supplemental=['acceptance','goods-receipt'].includes(type);
- const grid=await api('/api/docs/'+d.id+'/print-'+type+(supplemental?'?rev='+d.rev:''));
- if(supplemental&&(draft?.id!==d.id||draft.rev!==d.rev||dirty()))throw Error('Документ изменился. Откройте его заново.');
- printGrid(grid,type);
+ const supplemental=['acceptance','goods-receipt','invoice-art'].includes(type);
+ const id=d.id,rev=d.rev;
+ const valid=()=>!supplemental||(draft?.id===id&&draft.rev===rev&&!dirty());
+ const grid=await api('/api/docs/'+id+'/print-'+type+(supplemental?'?rev='+rev:''));
+ if(!valid())throw Error('Документ изменился. Откройте его заново.');
+ await printGrid(grid,type,valid);
 }
 // Only local, validated style data is used. CSS rules carry generated names
 // and bounded numeric paper dimensions, never workbook text or raw CSS.
@@ -825,6 +829,8 @@ function applyCellVisual(td,style,scale){
 function printTables(grid,type){
  if(grid.pages){
   const geometry=printGeometry(grid);
+  let rowNumber=0;
+  const pictures=new Map((grid.images||[]).map(im=>[im.row+':'+im.col,im]));
   const sheets=grid.pages.map(page=>{
    const table=document.createElement('table');
    table.className='excel-paper '+(geometry?'xlsx-visual':grid.widths.length>26?'waybill':'custom');
@@ -834,6 +840,7 @@ function printTables(grid,type){
    table.append(cols);
    const body=table.createTBody();
    for(const [height,cells] of page){
+    rowNumber++;let column=1;
     const row=body.insertRow();
     if(geometry)row.style.height=Math.max(1,height*geometry.scale)+'pt';
     else row.setAttribute('height',Math.max(1,Math.round(height*.88)));
@@ -842,6 +849,15 @@ function printTables(grid,type){
      if(geometry)applyCellVisual(td,grid.styles[style]||grid.styles[0],geometry.scale);
      else td.className='s'+style;
      td.colSpan=span;td.rowSpan=down;td.textContent=value;
+     const picture=pictures.get(rowNumber+':'+column);
+     if(picture){
+      const img=document.createElement('img');img.className='invoice-art-print';
+      img.alt=picture.label;img.src='data:image/png;base64,'+picture.png;
+      img.style.width=(picture.width*(geometry?.scale||1))+'pt';
+      img.style.height=(picture.height*(geometry?.scale||1))+'pt';
+      td.append(img);
+     }
+     column+=span;
     }
    }
    return table;
@@ -888,9 +904,16 @@ function printTables(grid,type){
  }
  return [wrap];
 }
-function printGrid(grid,type){
+async function printImagesReady(){
+ const images=Array.from($('#paper').querySelectorAll('img.invoice-art-print'));
+ try{await Promise.all(images.map(img=>img.decode()))}
+ catch(_){$('#paper').replaceChildren();throw Error('Не удалось загрузить изображения. Печать отменена.')}
+}
+async function printGrid(grid,type,valid=()=>true){
  resetPrintPages();
  $('#paper').replaceChildren(...printTables(grid,type));
+ if(grid.images?.length)await printImagesReady();
+ if(!valid())throw Error('Документ изменился. Откройте его заново.');
  window.print();
 }
 
@@ -903,6 +926,8 @@ function doc(){
  const children=dealAction+can.map(t=>btn('child',esc(db.titles[t]),'','data-kind="'+t+'" '+(d.status==='cancel'?'disabled':''))).join('');
  const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download data-saved-export>Заказ · Excel</a>':'';
  const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download data-saved-export>Счёт на оплату · Excel</a>':'';
+ const artPrint=db.invoiceArtwork&&k==='invoice'&&d.status!=='cancel'&&d.invoice_art?.director&&d.invoice_art?.stamp
+  ?'<a class="btn" href="/api/docs/'+d.id+'/invoice-art-xlsx?rev='+d.rev+'" download data-saved-export>Счёт с факсимиле · Excel</a>'+btn('print-invoice-art','Счёт с факсимиле · Печать'):'';
  const specPrint=['order','invoice'].includes(k)?'<a class="btn" href="/api/docs/'+d.id+'/spec-xlsx" download data-saved-export>Спецификация · Excel</a>':'';
  const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a><a class="btn" href="/api/docs/'+d.id+'/portrait-xlsx" download data-saved-export>ТОРГ-12 · книжная A4</a>':'';
  const updPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/upd-xlsx" download data-saved-export>УПД · проект Excel</a>':'';
@@ -919,7 +944,7 @@ function doc(){
  const labels=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment'].includes(k)
   ?btn('print-labels','Ценники 70 × 49,5 мм','','data-format="price"')+btn('print-labels','Этикетки 58 × 40 мм','','data-format="thermal"'):'';
  const setup=packet+labels+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
- const printMenu=(canPrint?customPrint(d):'')+movement+picking+supplemental+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
+ const printMenu=(canPrint?customPrint(d):'')+movement+picking+supplemental+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+artPrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -951,7 +976,9 @@ function invoiceReqStatus(d){
  const missing=[['inn','ИНН'],['bank_name','банк'],['bank_bik','БИК'],['bank_account','расчётный счёт']].filter(([key])=>!org[key]).map(([,label])=>label);
  if(!d.vat_mode)missing.push('режим НДС');
  const general=missing.length?'Не заполнены: '+missing.join(', ')+'. Проверьте раздел «Моя компания → Настройки компании».':'Реквизиты для бланка заполнены.';
- return '<p class="info">'+esc(general)+(d.id&&d.invoice_snapshot?' Счёт использует сохранённые реквизиты.':d.id?' Старый счёт без сохранённых реквизитов: Excel использует текущие карточки.':'')+(d.id?' '+btn('refresh-invoice-req','Обновить реквизиты из карточек'):'')+'</p>';
+ const art=d.id&&db.invoiceArtwork?'<p class="info">Факсимиле: '+(d.invoice_art?.director&&d.invoice_art?.stamp?'подпись руководителя и печать сохранены в счёте.':'нет сохранённого комплекта подписи и печати.')+
+  ' '+(d.status!=='cancel'&&d.organization===db.settings.organization?btn('refresh-invoice-art','Обновить изображения счёта'):'')+'</p>':'';
+ return '<p class="info">'+esc(general)+(d.id&&d.invoice_snapshot?' Счёт использует сохранённые реквизиты.':d.id?' Старый счёт без сохранённых реквизитов: Excel использует текущие карточки.':'')+(d.id?' '+btn('refresh-invoice-req','Обновить реквизиты из карточек'):'')+'</p>'+art;
 }
 function directory(){
  const isCat=section!=='clients', isStock=section==='stock', list=isCat?db.catalog:db.clients;
@@ -1113,9 +1140,22 @@ async function uploadLayout(form){
  await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice(legacy?'XLS преобразован и сохранён как XLSX':obj.id?'Новая версия сохранена':'Шаблон добавлен в меню печати');
 }
 
+const invoiceArtKinds={director:'Подпись руководителя',accountant:'Подпись бухгалтера',stamp:'Печать организации'};
+function invoiceArtSettings(){
+ const art=db.invoiceArtwork;if(!art)return '';
+ const heading='<h2>Печать и подписи для счёта</h2><p class="info">Изображения хранятся в локальной базе. Выбирайте факсимильный бланк только при наличии права на использование. Это не электронная подпись. Замена или удаление текущего изображения не меняет старые счета: в них остаются прежние версии до явного обновления.</p>';
+ return heading+(art.available?'':'<p class="info">Для загрузки установите зависимости requirements-print.txt. Сохранённые изображения остаются доступны.</p>')+
+  Object.entries(invoiceArtKinds).map(([kind,title])=>{
+   const id=art.current[kind]||0;
+   return '<form class="formbox invoice-art-form" data-kind="'+kind+'"><h3>'+title+'</h3>'+
+    (id?'<img class="invoice-art-preview" alt="'+title+'" src="/api/invoice-art-current/'+kind+'?version='+id+'"><p>Сохранено, версия '+id+(art.eligible[kind]?'':' · ФИО подписанта изменилось; загрузите подходящий файл')+'</p>':'<p>Не загружено</p>')+
+    (art.available?'<label>Файл '+title+'<input type="file" name="file" accept="image/png,image/jpeg"></label><label><span><input type="checkbox" name="confirm"> Подтверждаю право использовать это изображение</span></label><button name="action" value="replace" class="primary">Загрузить или заменить</button>':'')+
+    (id?'<button name="action" value="remove">Убрать из новых счетов</button>':'')+'</form>';
+  }).join('');
+}
 function settings(){
  const h=db.settings;
- return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для новых продаж<select name="vat_default">'+opt(vatModes,h.vat_default??h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Ставка выбирается отдельно в каждой строке. Старые документы не пересчитываются.</p><button class="primary">Сохранить настройки</button></form>';
+ return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для новых продаж<select name="vat_default">'+opt(vatModes,h.vat_default??h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Ставка выбирается отдельно в каждой строке. Старые документы не пересчитываются.</p><button class="primary">Сохранить настройки</button></form>'+invoiceArtSettings();
 }
 let invEdit=null,invBase='',invPool=[],invQuery='',invRowQuery='',invRecount=false;
 const inventoryStates={draft:'Черновик',applied:'Проведена',reversed:'Сторнирована'};
@@ -1251,7 +1291,7 @@ async function inventoryAction(a,b){
   inventorySet(await api('/api/inventory-reverse',{id:invEdit.id,rev:invEdit.rev}));await refresh();render();notice('Созданы обратные движения');
  }else if(a==='inv-print'){
   if(inventoryDirty())throw Error('Сначала сохраните инвентаризацию.');
-  printGrid(await api('/api/inventory/'+invEdit.id+'/print'),'journal');
+  await printGrid(await api('/api/inventory/'+invEdit.id+'/print'),'journal');
  }
 }
 function inventoryMovement(d){
@@ -1421,6 +1461,13 @@ document.addEventListener('click',async e=>{
   else if(a==='add'){draft.items.push({product:'',qty:'1',price:'0',discount:'0'});render();}
   else if(a==='del'){draft.items.splice(Number(b.closest('[data-line]').dataset.line),1);render();}
   else if(a==='child'){pending=true;await ensureSaved(); const basis=await api('/api/docs/'+draft.id);section=b.dataset.kind;criteria={};filtersOn=false;query='';selection.clear();active=Object.keys(groups).find(k=>groups[k].some(x=>x[0]===section))||active;draft=empty(section,basis);snapshot=JSON.stringify(draft);detail='items';err='';render();}
+  else if(a==='refresh-invoice-art'){
+   if(dirty()){notice('Сначала сохрани изменения в счёте.');return;}
+   if(!confirm('Сохранить в счёте текущие изображения для его сохранённых подписантов? Прежние версии в этом счёте будут заменены. Если ФИО изменилось, сначала обновите реквизиты.'))return;
+   pending=true;err='';
+   const x=await api('/api/invoice-art-refresh',{id:draft.id,rev:draft.rev});await refresh();
+   draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Изображения счёта обновлены');
+  }
   else if(a==='refresh-invoice-req'){
    if(dirty()){notice('Сначала сохрани изменения в счёте.');return;}
    if(!confirm('Заменить сохранённые реквизиты в счёте на текущие из карточек? Суммы и позиции не изменятся.'))return;
@@ -1437,13 +1484,13 @@ document.addEventListener('click',async e=>{
    pending=true;
    const grid=await api('/api/docs/'+id+'/print-layout-'+layout+'?rev='+rev+'&layoutRev='+b.dataset.rev);
    if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте его заново.');
-   printGrid(grid,'layout-'+layout);
+   await printGrid(grid,'layout-'+layout);
   }
-  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-goods-receipt'].includes(a)){
+  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-goods-receipt','print-invoice-art'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
    if(dirty()){notice('Сначала сохрани изменения.');return;}
    const d=draft;
-   const name=({'print-acceptance':'acceptance','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
+   const name=({'print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
    if(name){pending=true;await printForm(a==='print-deal'?docsById(b.dataset.id):d,name);return}
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
@@ -1454,6 +1501,27 @@ document.addEventListener('click',async e=>{
 });
 main.addEventListener('submit',async e=>{
  const formId=e.target.getAttribute('id');
+ if(e.target.classList.contains('invoice-art-form')){
+  e.preventDefault();if(pending)return;
+  const form=e.target,kind=form.dataset.kind,action=e.submitter?.value;
+  const data={kind,action,organization:db.settings.organization,expected:db.invoiceArtwork.current[kind]||0,
+   signer:kind==='stamp'?db.settings.organization:(db.settings.requisites?.[kind]||'')};
+  if(action==='remove'&&!confirm('Убрать изображение для будущих счетов? Старые счета сохранят прежнюю версию.'))return;
+  pending=true;
+  try{
+   if(action==='replace'){
+    const file=form.elements.file.files[0];
+    if(!file||file.size<1||file.size>db.invoiceArtwork.maxBytes)throw Error('Выберите PNG или JPEG размером до 400 КБ.');
+    if(!form.elements.confirm.checked)throw Error('Подтвердите право использовать это изображение.');
+    const bytes=new Uint8Array(await file.arrayBuffer());let str='';
+    for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    data.file=btoa(str);data.confirmed=true;
+   }
+   await api('/api/invoice-art',data);await refresh();render();notice('Изображения обновлены');
+  }catch(ex){notice(ex.message)}finally{pending=false}
+  return;
+ }
+
  if(formId==='custom-tag-form'){
   e.preventDefault();if(pending)return;pending=true;
   const values=Object.fromEntries(new FormData(e.target));

@@ -48,6 +48,24 @@ def test(folder):
     for key in ('row 2','column C','print_title_rows','merge B2','value C3','format C3','font B2','row_breaks','orientation'):
         assert key in changes,key
     print('PASS: values, numeric types, geometry, formatting, orientation and breaks. No sheet names or values printed.')
+    from PIL import Image as PILImage,PngImagePlugin
+    from openpyxl.drawing.image import Image
+    def picture(file,color,anchor,metadata=''):
+        image=PILImage.new('RGB',(16,16),color)
+        opts=PngImagePlugin.PngInfo();opts.add_text('test',metadata)
+        pic=folder/(file.stem+'.png');image.save(pic,pnginfo=opts)
+        w=Workbook();w.active.add_image(Image(pic),anchor);w.save(file)
+    first,second,third,fourth=[folder/('picture-'+str(i)+'.xlsx') for i in range(4)]
+    picture(first,'red','A1','Demo private metadata')
+    picture(second,'red','A1','Different metadata')
+    picture(third,'blue','A1')
+    picture(fourth,'red','B2')
+    assert list(compare(read(first),read(second)))==[]
+    assert list(compare(read(first),read(third)))==[(1,'image_pixels','image-1')]
+    assert list(compare(read(first),read(fourth)))==[(1,'image_geometry','image-1')]
+    changes=cli(first,third,1)
+    assert 'image_pixels image-1' in changes and 'Demo private metadata' not in changes
+    print('PASS: raster drawing anchor and pixel comparison, source metadata excluded.')
     if shutil.which('soffice'):
         import xlrd
         subprocess.run(['soffice','-env:UserInstallation='+(folder/'profile').as_uri(),'--headless',

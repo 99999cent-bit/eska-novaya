@@ -21,6 +21,28 @@ def typed(value):
     return ('text',value)
 
 
+def image_features(sheet):
+    """Compare raster pictures loaded by openpyxl, not their metadata or contents in the report."""
+    from hashlib import sha256
+    from io import BytesIO
+    for i,img in enumerate(sheet._images,1):
+        from PIL import Image
+        anchor=img.anchor
+        def fields(obj,names):
+            return tuple(getattr(obj,name,None) for name in names) if obj is not None else ()
+        mark=lambda obj:fields(obj,('row','col','rowOff','colOff'))
+        geometry=(type(anchor).__name__,mark(getattr(anchor,'_from',None)),mark(getattr(anchor,'to',None)),
+                  fields(getattr(anchor,'pos',None),('x','y')),fields(getattr(anchor,'ext',None),('cx','cy')),
+                  getattr(anchor,'editAs',None))
+        with Image.open(BytesIO(img._data())) as im:
+            if im.width*im.height>16000000:raise ValueError('Уменьшите изображения.')
+            pixels=im.convert('RGBA')
+            detail=(pixels.size,sha256(pixels.tobytes()).digest())
+        ref='image-'+str(i)
+        yield ('image_geometry',ref),geometry
+        yield ('image_pixels',ref),detail
+
+
 def xlsx(book):
     root=ET.fromstring(book.loaded_theme) if book.loaded_theme else None
     theme,theme_fonts=print_styles.theme_info(root)
@@ -28,6 +50,7 @@ def xlsx(book):
     def shade(value,default=None):
         return print_styles.color(value.to_tree() if value is not None else None,palette,theme,default)
     for index,sheet in enumerate(book,1):
+        for (feature,ref),value in image_features(sheet):yield (index,feature,ref),value
         for size in sheet.column_dimensions.values():
             size.reindex()
             for col in range(size.min,size.max+1):
@@ -101,7 +124,17 @@ def read(path):
         import xlrd
         book=xlrd.open_workbook(str(path),formatting_info=True,ragged_rows=True)
         return book.sheet_names(),dict(xls(book))
-    book=load_workbook(path,keep_links=False)
+    from importlib.util import find_spec
+    from zipfile import ZipFile
+    import warnings
+    with ZipFile(path) as z:
+        if any(name.startswith('xl/media/') for name in z.namelist()) and find_spec('PIL') is None:
+            raise ValueError('Для сравнения изображений нужен Pillow.')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        book=load_workbook(path,keep_links=False)
+    if any('drawing' in str(w.message).lower() or 'image' in str(w.message).lower() for w in caught):
+        raise ValueError('В книге есть неподдерживаемые изображения или рисунки.')
     return book.sheetnames,dict(xlsx(book))
 
 
@@ -126,7 +159,7 @@ def main():
     try:
         changes=list(compare(read(args.reference),read(args.actual),legacy))
     except Exception:
-        parser.error('Проверьте доступность и формат таблиц, установку openpyxl и xlrd для XLS.')
+        parser.error('Проверьте доступность и формат таблиц, установку openpyxl, xlrd для XLS и Pillow для растровых изображений.')
     if legacy:print('XLS: только листы, размеры, объединения, значения, основные свойства шрифтов, числовые форматы и переносы.')
     for sheet,feature,addr in changes[:50]:
         print('Лист',sheet,feature,addr)

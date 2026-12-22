@@ -1,6 +1,7 @@
 """Editable XLSX invoice presentation with an explicit tax treatment."""
 from decimal import Decimal
 import math
+import invoice_art
 from vat import printable_line, printable_totals
 from order_print import amount_in_words, sheet_builder, styled_workbook
 
@@ -14,7 +15,7 @@ def describe(p):
     if p.get('legal_address'):tokens.append(p['legal_address'])
     return ', '.join(tokens)
 
-def invoice_workbook(d, parties, base_workbook):
+def invoice_workbook(d, parties, base_workbook, artwork=None):
     rows, merged, row=sheet_builder()
     org,payer,consignee=(parties[key] for key in ('org','payer','consignee'))
     def labeled(label,value, length=85, height=20):
@@ -58,7 +59,19 @@ def invoice_workbook(d, parties, base_workbook):
     row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])
     if d.get('comment'):labeled('Примечание',d['comment'],100)
     row(12)
-    row(24,[('A','Руководитель: __________________',0,'F'),('G',org.get('director',''),0,'J')])
-    row(24,[('A','Главный бухгалтер: _______________',0,'F'),('G',org.get('accountant',''),0,'J')])
+    images=[]
+    if artwork:
+        for kind,name in [('director','Руководитель'),('accountant','Главный бухгалтер'),('stamp','Печать организации')]:
+            if kind not in artwork:
+                row(24,[('A',name+': _______________',0,'F'),('G',org.get(kind,''),0,'J')])
+                continue
+            tall=kind=='stamp'
+            row(90 if tall else 54,[('A',name,1,'E'),('F','',0,'H'),('I',org.get(kind,''),0,'J')])
+            images.append(invoice_art.placement(kind,artwork[kind],len(rows),6,125,80 if tall else 46))
+        row(24,[('A','Факсимильные изображения. Не электронная подпись.',0,'J')])
+    else:
+        row(24,[('A','Руководитель: __________________',0,'F'),('G',org.get('director',''),0,'J')])
+        row(24,[('A','Главный бухгалтер: _______________',0,'F'),('G',org.get('accountant',''),0,'J')])
     widths=tuple(w/256 for w in (1097,2925,2194,2560,2194,1462,3291,2194,2194,3291))
-    return styled_workbook(rows,merged,widths,hdr,'Счёт',base_workbook)
+    data=styled_workbook(rows,merged,widths,hdr,'Счёт',base_workbook)
+    return invoice_art.embed(data,images) if images else data

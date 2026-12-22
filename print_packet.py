@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-import acceptance_print
+import acceptance_print, invoice_art
 import templates
 import workflow
 
@@ -49,6 +49,7 @@ def options(s,c,source):
         contract=deals[parent['id']] if parent else None
         version=[d['rev'],contract['source'] if contract else 0,contract['rev'] if contract else 0]
         forms=[dict(form=key,title=label,version=version) for key,label in FORMS[kind]]
+        if invoice_art.ready(d):forms.append(dict(form=invoice_art.FORM,title=invoice_art.TITLE,version=version))
         if d['id'] in deals:
             forms.append(dict(form='contract',title='Договор № '+deals[d['id']]['number'],version=version))
         for t in layouts:
@@ -58,6 +59,7 @@ def options(s,c,source):
     return result
 
 def export(s,c,d,key):
+    if key==invoice_art.FORM:return s.invoice_art_export(c,d)
     if key in acceptance_print.FORMS:return s.supplemental_export(c,d,key)
     if key.startswith('layout-'):return templates.render(s,c,d,int(key[7:]))
     writers={'order':s.order_export,'invoice':s.invoice_export,'spec':s.specification_export,
@@ -91,7 +93,7 @@ def prepare(s,c,p):
     return [(key,count,export(s,c,s.get(c,ident),key)) for ident,key,count in selected]
 
 def print_data(books):
-    return [dict(form=key,copies=count,grid=workflow.print_grid(raw,custom=key.startswith('layout-') or key in acceptance_print.FORMS))
+    return [dict(form=key,copies=count,grid=workflow.print_grid(raw,custom=key.startswith('layout-') or key in acceptance_print.FORMS or key==invoice_art.FORM,images=key==invoice_art.FORM))
             for key,count,raw in books]
 
 def pdf(s,books):

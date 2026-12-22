@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import acceptance_print
+import acceptance_print, invoice_art
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -27,7 +27,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -308,6 +308,7 @@ def make(c,p):
   previous=old.get('invoice_snapshot') if old and (org,client,consignee)==(old['organization'],old['client'],old.get('consignee')) else None
   body['consignee']=consignee
   body['invoice_snapshot']=previous or invoice_snapshot(c,dict(organization=org,client=client,parent=parent),consignee)
+  body['invoice_art']=invoice_art.match(c,org,body['invoice_snapshot']['org'],old.get('invoice_art',{})) if old and org==old['organization'] else (invoice_art.eligible(c,org,body['invoice_snapshot']['org']) if org==h['organization'] else {})
  if kind=='shipment':
   raw=p.get('shipping',old.get('shipping',{}) if old else {})
   if not isinstance(raw,dict):raise Bad('Некорректные поля накладной.')
@@ -345,6 +346,7 @@ def update_invoice_snapshot(c,p):
   raise Bad('Счёт изменился. Откройте его заново.')
  current=json.loads(c.execute('select body from docs where id=?',(ident,)).fetchone()[0])
  current['invoice_snapshot']=invoice_snapshot(c,rec,rec.get('consignee'))
+ current['invoice_art']=invoice_art.match(c,rec['organization'],current['invoice_snapshot']['org'],current.get('invoice_art',{}))
  c.execute('update docs set body=?,rev=rev+1 where id=?',(dump(current),ident))
  return present(c,get(c,ident),True)
 def workbook(rows):
@@ -400,6 +402,9 @@ def with_contract(c,d,parties):
 def invoice_export(c,d):
  if d['kind']!='invoice':raise Bad('Этот бланк предназначен для счёта покупателю.')
  return invoice_workbook(d,with_contract(c,d,d.get('invoice_snapshot') or d.get('order_snapshot') or invoice_snapshot(c,d,d.get('consignee'))),workbook)
+def invoice_art_export(c,d):
+ art=invoice_art.load(app,c,d)
+ return invoice_workbook(d,with_contract(c,d,d.get('invoice_snapshot') or invoice_snapshot(c,d,d.get('consignee'))),workbook,art)
 def specification_export(c,d):
  if d['kind'] not in ('order','invoice'):raise Bad('Спецификация доступна для заказа или счёта.')
  return specification_workbook(d,with_contract(c,d,d.get('invoice_snapshot') or d.get('order_snapshot') or invoice_snapshot(c,d,d.get('consignee'))),workbook)
@@ -433,7 +438,7 @@ def main():
  class H(BaseHTTPRequestHandler):
   def send(self,b,typ,code=200,extra=None):
    self.send_response(code);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cross-Origin-Resource-Policy','same-origin')
-   self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+   self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
    if extra:
     for k,v in extra.items():self.send_header(k,v)
    try:self.end_headers();self.wfile.write(b)
@@ -488,6 +493,8 @@ def main():
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
        elif path=='/api/invoice-requisites':r=update_invoice_snapshot(c,p)
+       elif path=='/api/invoice-art':r=invoice_art.save(app,c,p)
+       elif path=='/api/invoice-art-refresh':r=invoice_art.refresh(app,c,p)
        elif path=='/api/catalog':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
@@ -561,6 +568,16 @@ def main():
        raw=inventory.export(app,rec)
        if parts[4]=='print':return self.result(workflow.print_grid(raw,custom=True))
        return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="inventory-{rec["id"]:05}.xlsx"'})
+     if path.startswith('/api/invoice-art-current/'):
+      kind=path.rsplit('/',1)[1]
+      org=settings(c)['organization']
+      query=up.parse_qs(up.urlparse(self.path).query)
+      ident=parse_id(query.get('version',[''])[0])
+      if kind not in invoice_art.KINDS or invoice_art.current(c,org).get(kind)!=ident:
+       raise Bad('Изображение изменилось. Обновите настройки.')
+      row=c.execute('select png from invoice_art_version where id=? and organization=? and kind=?',(ident,org,kind)).fetchone()
+      if not row:raise Bad('Изображение недоступно.')
+      return self.send(row['png'],'image/png')
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
       phys=stock(c,rows)
@@ -574,7 +591,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -608,6 +625,12 @@ def main():
        if not t:raise Bad('Макет изменён или скрыт. Обновите список.')
        raw=templates.render(app,c,d,raw=t['file'])
        return self.result(workflow.print_grid(raw,custom=True))
+      if len(parts)==5 and parts[4] in ('print-invoice-art','invoice-art-xlsx'):
+       query=up.parse_qs(up.urlparse(self.path).query)
+       if parse_id(query.get('rev',[''])[0])!=d['rev']:raise Bad('Счёт изменился. Откройте его заново.')
+       raw=invoice_art_export(c,d)
+       if parts[4]=='print-invoice-art':return self.result(workflow.print_grid(raw,custom=True,images=True))
+       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="invoice-art-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4] in acceptance_print.ROUTES:
        query=up.parse_qs(up.urlparse(self.path).query)
        if parse_id(query.get('rev',[''])[0])!=d['rev']:
