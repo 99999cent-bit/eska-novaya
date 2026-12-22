@@ -456,10 +456,54 @@ function directory(){
  const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
  (isCat?'<label>Артикул <input name="sku"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
- return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary'))+'</div>'+show+
+ return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>')+'</div>'+show+
  '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
  list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
+}
+
+const importBox=document.createElement('dialog');importBox.id='importbox';document.body.append(importBox);
+let importState=null;
+function openImport(kind){
+ const title=kind==='catalog'?'товаров':'контрагентов';
+ importBox.innerHTML='<form id="import-upload"><h2>Импорт '+title+' из Excel или CSV</h2><input type="hidden" name="kind" value="'+kind+'">'+
+ '<p class="info">Сначала загрузите 5–10 тестовых строк и проверьте предпросмотр. Импорт выполняется одной операцией. При ошибке изменения не сохраняются.</p>'+
+ '<label>Файл <input name="file" type="file" accept=".xlsx,.csv" required></label><p><a href="/api/import-example/'+kind+'" download>Скачать пример Excel</a></p>'+
+ '<div class="bar"><button class="primary">Продолжить</button>'+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
+ importBox.showModal();
+}
+const importFieldOptions=(fields,selected)=>'<option value="">Не загружать</option>'+fields.map(([key,title])=>'<option value="'+esc(key)+'" '+(key===selected?'selected':'')+'>'+esc(title)+'</option>').join('');
+function importPreview(data,name){
+ importState={...data,name};
+ const matchNames={auto:'Автоматически',code:'По коду',name:'По наименованию',external_code:'По внешнему коду',barcode:'По штрихкоду',sku:'По артикулу',inn:'По ИНН'};
+ const mappings=data.headers.map((header,index)=>{
+  const selected=Object.entries(data.mapping).find(([,at])=>at===index)?.[0]||'';
+  return '<label>'+esc(header||'Колонка '+(index+1))+'<select data-column="'+index+'">'+importFieldOptions(data.fields,selected)+'</select></label>';
+ }).join('');
+ const preview='<div class="scroll"><table class="journal"><thead><tr>'+data.headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+data.sample.map(row=>'<tr>'+data.headers.map((_,i)=>'<td>'+esc(row[i]||'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+ importBox.innerHTML='<form id="import-apply"><h2>Предпросмотр импорта</h2><p>Строк данных: <b>'+data.rows+'</b>. Сопоставьте колонки и выберите способ поиска существующих записей.</p>'+
+ '<div class="import-map">'+mappings+'</div><div class="pair"><label>Искать существующие записи<select name="match">'+data.match.map(x=>'<option value="'+x+'">'+esc(matchNames[x]||x)+'</option>').join('')+'</select></label>'+
+ '<label>Повторы в загружаемом файле<select name="duplicates"><option value="reject">Остановить импорт</option><option value="first">Оставить первую строку</option><option value="last">Оставить последнюю строку</option></select></label></div>'+
+ '<label><input type="checkbox" name="update_only"> Обновить только существующие записи и не создавать новые</label>'+preview+
+ '<div class="bar"><button class="primary">Выполнить импорт</button>'+btn('import-back','Назад')+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
+}
+async function fileBase64(file){
+ if(!file||file.size>700000)throw Error('Выберите XLSX или CSV размером не более 700 КБ.');
+ const bytes=new Uint8Array(await file.arrayBuffer());let text='';
+ for(let i=0;i<bytes.length;i+=16000)text+=String.fromCharCode(...bytes.subarray(i,i+16000));
+ return btoa(text);
+}
+async function previewImport(form){
+ const data=new FormData(form),file=data.get('file');
+ const result=await api('/api/import-preview',{kind:data.get('kind'),name:file.name,file:await fileBase64(file)});
+ importPreview(result,file.name);
+}
+async function applyImport(form){
+ const mapping={};
+ for(const select of form.querySelectorAll('[data-column]'))if(select.value)mapping[select.value]=Number(select.dataset.column);
+ const values=Object.fromEntries(new FormData(form));
+ const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates,update_only:!!values.update_only});
+ await refresh();importBox.close();render();notice('Импорт завершён: создано '+result.created+', обновлено '+result.updated+', пропущено '+result.skipped);
 }
 function layouts(){
  const info=db.layoutInfo||{fixed:[],line:[],templates:[]};
@@ -538,6 +582,9 @@ document.addEventListener('click',async e=>{
   else if(a==='dismiss')dialog.close()
   else if(a==='deal'){pending=true;if(draft)await ensureSaved();const x=b.dataset.id?docsById(b.dataset.id):draft;render();editDeal(x)}
   else if(a==='inline'){createInline(b.dataset.type)}
+  else if(a==='import-open')openImport(b.dataset.kind)
+  else if(a==='import-close')importBox.close()
+  else if(a==='import-back')openImport(importState.kind)
   else if(a==='merge')mergeLines()
   else if(a==='task-state'){
    const t=db.tasks.find(x=>x.id===Number(b.dataset.id));pending=true;
@@ -610,6 +657,14 @@ main.addEventListener('submit',async e=>{
  try{await api('/api/'+s,o);await refresh();err='';clientForm=catalogForm=false;render();notice('Сохранено');}
  catch(ex){err=ex.message;const error=document.createElement('div');error.className='error';error.setAttribute('role','alert');error.textContent=err;main.querySelector('.error')?.remove();main.prepend(error);}
  finally{pending=false;}
+});
+importBox.addEventListener('submit',async e=>{
+ e.preventDefault();if(pending)return;pending=true;
+ const alert=e.target.querySelector('[role=alert]');
+ try{
+  if(e.target.id==='import-upload')await previewImport(e.target);
+  else if(e.target.id==='import-apply')await applyImport(e.target);
+ }catch(ex){if(alert)alert.textContent=ex.message;else notice(ex.message)}finally{pending=false}
 });
 window.addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue='';}});
 if(['http:','https:'].includes(location.protocol)){

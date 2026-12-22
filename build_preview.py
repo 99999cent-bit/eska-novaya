@@ -39,7 +39,7 @@ def model():
     try:grids[str(d['id'])+'/print-'+name]=workflow.print_grid(s.waybill_export(c,d,True) if name=='waybill' else export(c,d))
     except s.Bad:pass
 
-  return dict(grids=grids,contracts={order['id']:base64.b64encode(workflow.contract_book(s,c,order['id'])).decode()},portraits={shipment['id']:base64.b64encode(s.waybill_export(c,shipment,True)).decode()},upds={x['id']:base64.b64encode(s.upd_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},specs={x['id']:base64.b64encode(s.specification_export(c,x)).decode() for x in rows if x['kind'] in ('order','invoice')},waybills={x['id']:base64.b64encode(s.waybill_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},invoices={x['id']:base64.b64encode(s.invoice_export(c,x)).decode() for x in rows if x['kind']=='invoice'},forms={x['id']:base64.b64encode(s.order_export(c,x)).decode() for x in rows if x['kind']=='order'},state=dict(settings=h,deals=workflow.deals(s,c),tasks=[dict(x) for x in c.execute('select * from tasks')],catalog=s.balances_for(c,h['warehouse']),clients=[s.client_record(c,x[0]) for x in c.execute('select id from clients')],docs=[s.present(c,x) for x in rows],titles=s.TITLES,child={k:sorted(v) for k,v in s.CHILD.items()}), docs={x['id']:s.present(c,x,True) for x in rows}, xlsx={x['id']:base64.b64encode(s.workbook(s.export_rows(c,x))).decode() for x in rows})
+  return dict(grids=grids,contracts={order['id']:base64.b64encode(workflow.contract_book(s,c,order['id'])).decode()},portraits={shipment['id']:base64.b64encode(s.waybill_export(c,shipment,True)).decode()},upds={x['id']:base64.b64encode(s.upd_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},specs={x['id']:base64.b64encode(s.specification_export(c,x)).decode() for x in rows if x['kind'] in ('order','invoice')},waybills={x['id']:base64.b64encode(s.waybill_export(c,x)).decode() for x in rows if x['kind']=='shipment' and x['posted']},invoices={x['id']:base64.b64encode(s.invoice_export(c,x)).decode() for x in rows if x['kind']=='invoice'},forms={x['id']:base64.b64encode(s.order_export(c,x)).decode() for x in rows if x['kind']=='order'},state=dict(settings=h,importHistory=[],deals=workflow.deals(s,c),tasks=[dict(x) for x in c.execute('select * from tasks')],catalog=s.balances_for(c,h['warehouse']),clients=[s.client_record(c,x[0]) for x in c.execute('select id from clients')],docs=[s.present(c,x) for x in rows],titles=s.TITLES,child={k:sorted(v) for k,v in s.CHILD.items()}), docs={x['id']:s.present(c,x,True) for x in rows}, xlsx={x['id']:base64.b64encode(s.workbook(s.export_rows(c,x))).decode() for x in rows})
 
 def build(dest):
  data=json.dumps(model(),ensure_ascii=False,separators=(',',':')).replace('<','\\u003c')
@@ -66,8 +66,11 @@ def build(dest):
  key="'<h1>'+esc(active)+'</h1><p class=\"info\">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');"
  assert key in js
  js=js.replace(key,key+"""
- const readonly='[data-key], [data-p], [data-ship], [data-upd], [data-act="save"], [data-act="new"], [data-act="dir-add"], [data-act="dir-edit"], [data-act="refresh-invoice-req"], [data-act="add"], [data-act="del"], [data-act="clear-reserve"], [data-act="child"], #settings button, [data-act=inline], [data-act=change-status], [data-act=merge], [data-act=task-state], [data-act=save-print], [data-act=deal], #task-form button';
- for(const control of main.querySelectorAll(readonly))control.disabled=true;
+ const readonly='[data-key], [data-p], [data-ship], [data-upd], [data-act="save"], [data-act="new"], [data-act="dir-add"], [data-act="dir-edit"], [data-act="refresh-invoice-req"], [data-act="add"], [data-act="del"], [data-act="clear-reserve"], [data-act="child"], #settings button, [data-act=inline], [data-act=change-status], [data-act=merge], [data-act=task-state], [data-act=save-print], [data-act=deal], [data-act=import-open], a[href^="/api/export/"], #task-form button';
+ for(const control of main.querySelectorAll(readonly)){
+  control.disabled=true;
+  if(control.tagName==='A'){control.removeAttribute('href');control.setAttribute('aria-disabled','true')}
+ }
  if(draft && draft.links?.length>1 && detail==='items'){
   const note=document.createElement('p');note.className='muted';
   note.textContent='Чтобы увидеть всю цепочку, откройте вкладку «Связанные документы».';

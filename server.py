@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates
+import sys, workflow, templates, import_export
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -18,14 +18,14 @@ CHILD={'purchase':{'supplier_invoice','accept','outgoing'},'supplier_invoice':{'
 STATUS={'new','confirmed','assembled','shipped','delivered','returned','cancel'}
 SCHEMA="""
 pragma foreign_keys=on;
-create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0);
-create table if not exists clients(id integer primary key, name text not null, address text not null default '');
+create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0, code text not null default '', external_code text not null default '', barcode text not null default '', group_path text not null default '', description text not null default '');
+create table if not exists clients(id integer primary key, name text not null, address text not null default '', code text not null default '', phone text not null default '', email text not null default '');
 create table if not exists client_requisites(id integer primary key references clients(id) on delete cascade, body text not null);
 create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -336,7 +336,7 @@ def workbook(rows):
   return out
  def cell(r,c,v):
   a=f'{col(c)}{r}'
-  return f'<c r="{a}"><v>{v}</v></c>' if isinstance(v,(int,float)) else f'<c r="{a}" t="inlineStr"><is><t xml:space="preserve">{escape(str(v))}</t></is></c>'
+  return f'<c r="{a}"><v>{v}</v></c>' if isinstance(v,(int,float,Decimal)) else f'<c r="{a}" t="inlineStr"><is><t xml:space="preserve">{escape(str(v))}</t></is></c>'
  def xmlhead(x):return '<?xml version="1.0" encoding="UTF-8"?>'+x
  ml='http://schemas.openxmlformats.org/spreadsheetml/2006/main'; rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships'; pkg='http://schemas.openxmlformats.org/package/2006'
  data=''.join(f'<row r="{n}">'+''.join(cell(n,j,x) for j,x in enumerate(row,1))+'</row>' for n,row in enumerate(rows,1))
@@ -398,7 +398,8 @@ def main():
    names={r[0] for r in c.execute("select name from sqlite_master where type='table'")}
    if names and not {'docs','catalog','clients','seq','app_settings'}.issubset(names):raise SystemExit('Отказ: выбран файл другой программы. Укажите новую базу.')
  a.db.parent.mkdir(exist_ok=True,parents=True)
- with contextlib.closing(connect(a.db)) as c:c.executescript(SCHEMA)
+ with contextlib.closing(connect(a.db)) as c:
+  c.executescript(SCHEMA);import_export.ensure_schema(c);c.commit()
  class H(BaseHTTPRequestHandler):
   def send(self,b,typ,code=200,extra=None):
    self.send_response(code);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cross-Origin-Resource-Policy','same-origin')
@@ -428,6 +429,8 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/import-preview':r=import_export.preview(app,c,p)
+       elif path=='/api/import-apply':r=import_export.apply(app,c,p)
        elif path=='/api/layouts':r=templates.save(app,c,p)
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
@@ -465,6 +468,10 @@ def main():
         c.execute('update app_settings set body=? where single=1',(dump(r),))
        else:return self.result({'error':'Не найдено.'},404)
       return self.result(r)
+     if path.startswith('/api/import-example/') or path.startswith('/api/export/'):
+      kind=path.split('/')[-1]
+      raw=import_export.example(app,kind) if path.startswith('/api/import-example/') else import_export.export(app,c,kind)
+      return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{kind}.xlsx"'})
      if path=='/api/layout-example' or path.startswith('/api/layouts/'):
       if path=='/api/layout-example':raw=templates.example(workbook)
       else:
@@ -485,7 +492,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=[dict(x) for x in c.execute('select id,title,kind,rev,active from templates order by id desc')]),deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=[dict(x) for x in c.execute('select id,title,kind,rev,active from templates order by id desc')]),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

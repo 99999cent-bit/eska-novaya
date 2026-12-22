@@ -9,6 +9,12 @@
 #editbox .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 #editbox h2{margin:0 0 16px;font-size:20px}
 #editbox [role=alert],.late td{color:#ac3227}
+#importbox{width:min(1050px,96vw);max-height:92vh;overflow:auto;padding:20px 24px;border:1px solid #aebeca;border-radius:6px;color:var(--ink);box-shadow:0 12px 45px #132f4440}
+#importbox::backdrop{background:#10283970}
+#importbox>form>label{display:grid;gap:6px;margin:12px 0}
+#importbox [role=alert]{color:#ac3227;font-weight:600;margin:10px 0}
+.import-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 12px;margin:14px 0}
+.import-map label{display:grid;gap:4px}
 #editbox textarea{width:100%;resize:vertical}
 .done td{color:#567025;background:#f6faf1}
 button.chosen{color:white;background:#236d95;border-color:#1e6389}
