@@ -68,7 +68,7 @@ function header(){
 }
 function go(s,g){
  if(!guard())return;
- if(s!==section){query='';criteria={};filtersOn=false;sortKey='date';sign=-1;selection.clear()}draft=null;err='';
+ if(s!==section){pageIndex=0;query='';criteria={};filtersOn=false;sortKey='date';sign=-1;selection.clear()}draft=null;err='';
  section=s;active=g||Object.keys(groups).find(k=>groups[k].some(x=>x[0]===s))||active;render();
 }
 function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
@@ -164,11 +164,128 @@ function board(all){
  }
  return '<div class="bar">'+btn('prev','Предыдущий')+'<strong>'+esc(first.toLocaleDateString('ru',{month:'long',year:'numeric'}))+'</strong>'+btn('next','Следующий')+btn('today','Сегодня')+'<span>По плановой дате отгрузки</span></div><div class="scroll">'+days+'</div></div></div><h2>Без даты отгрузки</h2><div class="bar unscheduled">'+all.filter(x=>!x.due).map(cards).join('')+'</div>';
 }
-let visible=[];
-async function exportJournal(print){
+let visible=[],pageIndex=0;
+const columnBox=document.createElement('dialog');
+columnBox.id='columns';
+columnBox.setAttribute('aria-labelledby','column-title');
+document.body.append(columnBox);
+const viewSettings=()=>db.journalViews?.[section];
+function columnEditor(config){
+ const choices=config.columns.map(c=>'<div class="column-entry" data-key="'+c.key+'">'+
+  '<label><input type="checkbox" '+(c.shown?'checked ':'')+(c.key==='num'?'disabled':'')+'>'+esc(c.title)+'</label>'+
+  '<input type="number" aria-label="Ширина · '+esc(c.title)+'" required value="'+c.width+'" min="76" max="600">'+
+  '<button type="button" data-step="-1" aria-label="Выше · '+esc(c.title)+'">↑</button>'+
+  '<button type="button" data-step="1" aria-label="Ниже · '+esc(c.title)+'">↓</button></div>').join('');
+ columnBox.innerHTML='<form><h2 id="column-title">Настроить колонки</h2><div class="column-list">'+choices+'</div>'+
+  '<label>Строк на странице <select name="size">'+opt([25,50,100].map(n=>[n,n]),config.size)+'</select></label>'+
+  '<label><input type="checkbox" name="pin" '+(config.pin?'checked':'')+'> Закрепить первую видимую колонку</label>'+
+  '<div class="bar"><button class="primary">Применить</button><button type="button" data-reset>Сбросить</button>'+
+  '<button type="button" data-close>Отмена</button></div><div role="alert"></div></form>';
+ if(!columnBox.open)columnBox.showModal();
+}
+columnBox.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(!b)return;
+ if(b.hasAttribute('data-close'))columnBox.close();
+ if(b.hasAttribute('data-reset'))columnEditor({columns:viewSettings().defaults,size:50,pin:''});
+ if(b.dataset.step){
+  const row=b.closest('.column-entry'), before=b.dataset.step==='-1';
+  const other=before?row.previousElementSibling:row.nextElementSibling;
+  if(other){if(before)other.before(row);else other.after(row);b.focus()}
+ }
+});
+async function saveColumns(config){
+ const kind=section;
+ const result=await api('/api/journal-view',{...config,kind});
+ db.journalViews[kind]=result;
+ if(kind===section){
+  if(!result.columns.some(c=>c.key===sortKey&&c.shown)){sortKey='date';sign=-1}
+  render();
+ }
+}
+columnBox.addEventListener('submit',async e=>{
+ e.preventDefault();if(pending)return;
+ const form=e.target;
+ const columns=Array.from(form.querySelectorAll('.column-entry'),row=>({
+  key:row.dataset.key,shown:row.querySelector('[type=checkbox]').checked,width:Number(row.querySelector('[type=number]').value)
+ }));
+ pending=true;
+ try{
+  pageIndex=0;
+  await saveColumns({rev:viewSettings().rev,columns,size:Number(form.elements.size.value),
+                     pin:form.elements.pin.checked?columns.find(c=>c.shown).key:''});
+  columnBox.close();
+ }catch(ex){form.querySelector('[role=alert]').textContent=ex.message}
+ finally{pending=false}
+});
+function bindColumns(){
+ const table=$('#doc-table'), config=viewSettings();
+ if(!table||!config)return;
+ const columns=config.columns.filter(c=>c.shown);
+ const mark=table.querySelector('#check-all');
+ const offset=mark?1:0;
+ if(mark){
+  mark.indeterminate=selection.size>0&&selection.size<visible.length;
+  mark.title='Выбрать все строки по фильтру';
+  mark.parentElement.style.width='36px';
+ }
+ const heads=Array.from(table.tHead.rows[0].cells).slice(offset);
+ table.classList.add('adjustable');
+ const width=columns.reduce((s,c)=>s+c.width,offset*36);
+ table.style.width=width+'px';
+ if(config.pin)for(const row of table.rows)row.cells[offset]?.classList.add('pinned');
+ async function commit(columns){
+  if(pending)return;
+  const left=table.parentElement.scrollLeft;
+  pending=true;
+  try{
+   await saveColumns({...config,columns,pin:config.pin?columns.find(c=>c.shown).key:''});
+   const next=$('#doc-table');if(next)next.parentElement.scrollLeft=left;
+  }catch(ex){render();notice(ex.message)}finally{pending=false}
+ }
+ heads.forEach((head,i)=>{
+  const column=columns[i];
+  head.dataset.column=column.key;
+  head.title=column.title;
+  head.style.width=column.width+'px';
+  const sort=head.querySelector('button');
+  sort.draggable=true;
+  sort.addEventListener('dragstart',e=>e.dataTransfer.setData('text/eska-column',column.key));
+  head.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('text/eska-column'))e.preventDefault()});
+  head.addEventListener('drop',e=>{
+   const src=e.dataTransfer.getData('text/eska-column');
+   if(!src||src===column.key||pending)return;
+   e.preventDefault();
+   const order=config.columns.slice(), from=order.findIndex(c=>c.key===src), to=order.indexOf(column);
+   if(from<0)return;
+   order.splice(to,0,order.splice(from,1)[0]);
+   commit(order);
+  });
+  const grip=document.createElement('span');
+  grip.className='column-grip';grip.title='Изменить ширину';head.append(grip);
+  grip.addEventListener('pointerdown',e=>{
+   if(pending||e.button!==0)return;
+   e.preventDefault();grip.setPointerCapture(e.pointerId);
+   let size=column.width;
+   grip.onpointermove=ev=>{
+    size=Math.max(76,Math.min(600,Math.round(column.width+ev.clientX-e.clientX)));
+    head.style.width=size+'px';table.style.width=(width+size-column.width)+'px';
+   };
+   grip.onpointerup=()=>{
+    grip.onpointermove=grip.onpointerup=null;
+    if(size!==column.width)commit(config.columns.map(c=>c===column?{...c,width:size}:c));
+   };
+   grip.onpointercancel=()=>{grip.onpointermove=grip.onpointerup=null;head.style.width=column.width+'px';table.style.width=width+'px'};
+  });
+ });
+}
+async function exportJournal(print,asShown=false){
+ const menu=main.querySelector('details.menu[open]');
+ if(menu)menu.open=false;
  const rows=visible.filter(d=>!selection.size||selection.has(d.id)).map(({id,rev})=>({id,rev}));
  if(!rows.length)throw Error('Нет документов для печати.');
  const payload={kind:section,rows};
+ if(asShown)payload.viewRev=viewSettings().rev;
  if(print){printGrid(await api('/api/journal-print',payload),'journal');return}
  const response=await fetch('/api/journal-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
  if(!response.ok)throw Error((await response.json()).error||'Не удалось получить журнал.');
@@ -185,21 +302,33 @@ function listDocs(){
  visible=all;selection=new Set(all.filter(d=>selection.has(d.id)).map(d=>d.id));
  document.title=title+' · ESKA Новая';
  const journal=db.layoutInfo&&(order||section==='return');
+ const config=viewSettings();
+ const selectable=order||journal||config;
+ const extra=config?btn('columns','⚙','column-button','aria-label="Настроить колонки" title="Настроить колонки"'):'';
  const journalTitle=order?'Список заказов':'Список возвратов';
- const exportMenu=journal&&all.length?menu('Печать',btn('journal-export',journalTitle+' · Excel')+btn('journal-print','Распечатать список')+
+ const standard=journal?btn('journal-export',journalTitle+' · Excel')+btn('journal-print','Распечатать список'):'';
+ const projection=config?btn('as-table','Excel как в таблице')+btn('print-table','Печать как в таблице'):'';
+ const exportMenu=(journal||config)&&all.length?menu('Печать',standard+projection+
    '<small>'+(selection.size?'Выбрано '+selection.size:'Все строки по фильтру · '+all.length)+'</small>'):'';
  const toolbar='<div class="bar"><h1>'+esc(title)+'</h1>'+(!isPayment(section)&&!['return','supplier_return'].includes(section)?btn('new','+ '+esc(db.titles[section]),'primary'):'')+
  btn('filters','Фильтр'+(Object.values(criteria).filter(Boolean).length?' •':''),filtersOn?'chosen':'')+'<input id="quick-search" placeholder="Номер или комментарий" aria-label="Номер или комментарий" value="'+esc(query)+'">'+btn('search','Найти')+'<span class="spacer"></span>'+
- (order?Object.entries({list:'Список',board:'Канбан',calendar:'Календарь'}).map(([k,v])=>btn('mode',v,view===k?'chosen':'','data-view="'+k+'"')).join(''):'')+(!order||view==='list'?exportMenu:'')+'</div>'+filters();
+ (order?Object.entries({list:'Список',board:'Канбан',calendar:'Календарь'}).map(([k,v])=>btn('mode',v,view===k?'chosen':'','data-view="'+k+'"')).join(''):'')+(!order||view==='list'?exportMenu+extra:'')+'</div>'+filters();
  if(order&&view!=='list')return toolbar+board(all);
- const cols={num:'Номер',date:'Дата и время',customer:'Контрагент',organization:'Организация',total:'Сумма',...(order?{billed:'Выставлено счетов',paid:'Оплачено',shipped:'Отгружено',reserved_qty:'Зарезервировано',due:'План. отгрузка'}:{}),state:'Статус',comment:'Комментарий'};
+ const cols=config?Object.fromEntries(config.columns.filter(c=>c.shown).map(c=>[c.key,c.title])):{num:'Номер',date:'Дата и время',customer:'Контрагент',organization:'Организация',total:'Сумма',...(order?{billed:'Выставлено счетов',paid:'Оплачено',shipped:'Отгружено',reserved_qty:'Зарезервировано',due:'План. отгрузка'}:{}),state:'Статус',comment:'Комментарий'};
+ const size=config?.size||Math.max(1,all.length);
+ const pages=Math.ceil(all.length/size);
+ pageIndex=Math.max(0,Math.min(pageIndex,pages-1));
+ const current=all.slice(pageIndex*size,(pageIndex+1)*size);
+ const pager=pages>1?'<div class="bar pager">'+btn('page-back','Назад','',pageIndex?'':'disabled')+
+  '<span>Страница '+(pageIndex+1)+' из '+pages+' · строк '+all.length+'</span>'+btn('page-next','Далее','',pageIndex+1<pages?'':'disabled')+'</div>':'';
  const nums=['total','paid','shipped','billed','reserved_qty'];
- const format=(k,v)=>k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
+ const format=(k,v)=>k==='posted'?(v?'Да':'Нет'):k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
  const selected=all.filter(x=>selection.has(x.id));
- const batch=order&&selected.length?'<div class="bar batch">Выбрано '+selected.length+' · '+money(selected.reduce((n,x)=>n+x.total,0))+' ₽ <select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус')+btn('uncheck','Снять выделение')+'</div>':'';
- return toolbar+batch+'<div class="scroll"><table class="journal"><thead><tr>'+((order||journal)?'<th><input type="checkbox" aria-label="Выбрать все" id="check-all" '+(all.length&&selected.length===all.length?'checked':'')+'></th>':'')+Object.entries(cols).map(([k,t])=>'<th>'+btn('sort',t+(k===sortKey?(sign>0?' ▴':' ▾'):''),'sort','data-sort="'+k+'"')+'</th>').join('')+'</tr></thead><tbody>'+
- all.map(d=>'<tr data-doc="'+d.id+'" class="'+(selection.has(d.id)?'selected':'')+'">'+((order||journal)?'<td><input aria-label="Выбрать '+pad(d.num)+'" type="checkbox" data-mark="'+d.id+'" '+(selection.has(d.id)?'checked':'')+'></td>':'')+Object.keys(cols).map(k=>'<td class="'+(nums.includes(k)?'money':'')+'">'+(k==='num'?openButton(d):k==='state'?'<span class="tag '+d.status+'">'+esc(d.state)+'</span>':format(k,d[k]))+'</td>').join('')+'</tr>').join('')+
- '</tbody><tfoot><tr>'+((order||journal)?'<td></td>':'')+Object.keys(cols).map(k=>'<td class="money">'+(k==='num'?'Всего '+all.length:nums.includes(k)?format(k,all.reduce((s,d)=>s+d[k],0)):'')+'</td>').join('')+'</tr></tfoot></table></div>'+(all.length?'':'<p class="empty">'+(isPayment(section)?'Создайте платёж из документа-основания.':['return','supplier_return'].includes(section)?'Создайте возврат из отгрузки или приёмки.':'Документы не найдены')+'</p>');
+ const statusAction=order?'<select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус'):'';
+ const batch=selectable&&selected.length?'<div class="bar batch">Выбрано '+selected.length+' из '+all.length+' · '+money(selected.reduce((n,x)=>n+x.total,0))+' ₽ '+statusAction+btn('uncheck','Снять выделение')+'</div>':'';
+ return toolbar+batch+'<div class="scroll"><table id="doc-table" class="journal"><thead><tr>'+(selectable?'<th><input type="checkbox" aria-label="Выбрать все" id="check-all" '+(all.length&&selected.length===all.length?'checked':'')+'></th>':'')+Object.entries(cols).map(([k,t])=>'<th>'+btn('sort',t+(k===sortKey?(sign>0?' ▴':' ▾'):''),'sort','data-sort="'+k+'"')+'</th>').join('')+'</tr></thead><tbody>'+
+ current.map(d=>'<tr data-doc="'+d.id+'" class="'+(selection.has(d.id)?'selected':'')+'">'+(selectable?'<td><input aria-label="Выбрать '+pad(d.num)+'" type="checkbox" data-mark="'+d.id+'" '+(selection.has(d.id)?'checked':'')+'></td>':'')+Object.keys(cols).map(k=>'<td class="'+(nums.includes(k)?'money':'')+'">'+(k==='num'?openButton(d):k==='state'?'<span class="tag '+d.status+'">'+esc(d.state)+'</span>':format(k,d[k]))+'</td>').join('')+'</tr>').join('')+
+ '</tbody><tfoot><tr>'+(selectable?'<td></td>':'')+Object.keys(cols).map(k=>'<td class="money">'+(k==='num'?'Всего '+all.length:nums.includes(k)?format(k,all.reduce((s,d)=>s+d[k],0)):'')+'</td>').join('')+'</tr></tfoot></table></div>'+pager+(all.length?'':'<p class="empty">'+(isPayment(section)?'Создайте платёж из документа-основания.':['return','supplier_return'].includes(section)?'Создайте возврат из отгрузки или приёмки.':'Документы не найдены')+'</p>');
 }
 async function changeOrders(rows,values){
  await api('/api/orders',{rows:rows.map(({id,rev})=>({id,rev})),...values});await refresh();selection.clear();render();notice('Заказы обновлены');
@@ -404,15 +533,111 @@ function updDetails(d){
  return '<details class="formbox"><summary>Реквизиты проекта УПД</summary><p class="muted">Печатный проект со статусом 2. ЭДО, прослеживаемость и электронная подпись не поддерживаются.</p><div class="fields">'+
  fields.map(([key,title,type])=>label(title,'<input type="'+type+'" data-upd="'+key+'" value="'+esc(d.upd?.[key]||'')+'">')).join('')+'</div></details>';
 }
+const packetBox=document.createElement('dialog');
+packetBox.id='print-packet';
+packetBox.setAttribute('aria-labelledby','packet-title');
+document.body.append(packetBox);
+let packetRequest=null;
+function packetRows(){
+ const rows=[];
+ for(const line of packetBox.querySelectorAll('.packet-line')){
+  const check=line.querySelector('[type=checkbox]'), input=line.querySelector('[type=number]');
+  input.disabled=!check.checked;
+  if(check.checked)rows.push({...line.choice,copies:Number(input.value)});
+ }
+ return rows;
+}
+function updatePacket(){
+ const rows=packetRows(), total=rows.reduce((n,r)=>n+r.copies,0);
+ const invalid=!total||total>packetRequest.limit||rows.some(r=>!Number.isInteger(r.copies)||r.copies<1);
+ packetBox.querySelector('output').textContent=invalid?'Выберите от 1 до '+packetRequest.limit+' экземпляров.':'Выбрано форм — '+rows.length+' · Экземпляров — '+total;
+ for(const button of packetBox.querySelectorAll('button[type=submit]'))button.disabled=invalid;
+}
+async function openPacket(){
+ if(dirty())throw Error('Сначала сохраните изменения в документе.');
+ const source=draft.id, rev=draft.rev;
+ const data=await api('/api/docs/'+source+'/packet');
+ if(data.rev!==rev||draft?.id!==source||dirty())throw Error('Документ изменился. Откройте его заново.');
+ packetRequest={source,rev,limit:data.limit};
+ packetBox.innerHTML='<form><header><h2 id="packet-title">Комплект документов</h2><button type="button" aria-label="Закрыть комплект">✕</button></header>'+
+  '<div class="packet-scroll"></div><footer><output aria-live="polite"></output><div class="bar">'+
+  '<button type="submit" class="primary" value="'+(data.pdf?'pdf':'print')+'">Распечатать</button>'+
+  (data.pdf?'<button type="submit" value="print">Печать в браузере</button>':'')+
+  '<button type="button">Отмена</button></div><small>'+(data.pdf?'«Распечатать» скачает общий PDF.':'Сохранить комплект в PDF можно в диалоге печати браузера.')+
+  ' В браузере оформление своих макетов может отличаться.</small><div role="alert"></div></footer></form>';
+ const list=packetBox.querySelector('.packet-scroll');
+ for(const d of data.documents){
+  const caption=db.titles[d.kind]+' № '+pad(d.num);
+  const heading=document.createElement('h3');
+  heading.textContent=caption+' от '+date(d.date);
+  list.append(heading);
+  for(const [index,entry] of d.forms.entries()){
+   const line=document.createElement('div');
+   line.className='packet-line';
+   line.choice={id:d.id,form:entry.form,version:entry.version};
+   line.innerHTML='<label><input type="checkbox" '+(d.id===source&&index===0?'checked':'')+'>'+esc(entry.title)+'</label>'+
+    '<input type="number" min="1" max="'+data.limit+'" step="1" value="1" required aria-label="Экземпляры · '+esc(caption+' · '+entry.title)+'"><span>экз.</span>';
+   list.append(line);
+  }
+ }
+ updatePacket();
+ packetBox.showModal();
+}
+packetBox.addEventListener('input',updatePacket);
+packetBox.addEventListener('click',e=>{if(e.target.closest('button[type=button]'))packetBox.close()});
+packetBox.addEventListener('close',()=>{packetRequest?.controller?.abort();packetRequest=null});
+packetBox.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const request=packetRequest;
+ if(!request||request.controller)return;
+ const mode=e.submitter?.value||'print';
+ const body={source:request.source,rev:request.rev,rows:packetRows()};
+ const status=packetBox.querySelector('[role=alert]');
+ request.controller=new AbortController();
+ try{
+  status.textContent=mode==='pdf'?'Формируем PDF…':'Готовим страницы…';
+  for(const control of packetBox.querySelectorAll('button[type=submit],input'))control.disabled=true;
+  const response=await fetch('/api/packet-'+mode,{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify(body),signal:request.controller.signal});
+  if(!response.ok)throw Error((await response.json()).error||'Комплект не сформирован.');
+  if(mode==='pdf'){
+   const file=await response.blob();
+   if(request!==packetRequest||!packetBox.open)return;
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(file);a.download='Комплект-'+pad(draft.num)+'.pdf';
+   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+   packetBox.close();
+  }else{
+   const forms=await response.json();
+   if(request!==packetRequest||!packetBox.open)return;
+   const pages=document.createDocumentFragment();
+   for(const form of forms){
+    for(let i=0;i<form.copies;i++){
+     const group=document.createElement('section');
+     group.className='packet-copy'+(form.grid.landscape||form.form==='landscape'?' wide-page':'');
+     group.append(...printTables(form.grid,form.form));
+     pages.append(group);
+    }
+   }
+   $('#paper').replaceChildren(pages);packetBox.close();window.print();
+  }
+ }catch(ex){
+  if(packetRequest===request&&ex.name!=='AbortError'){
+   status.textContent=ex.message;request.controller=null;
+   for(const input of packetBox.querySelectorAll('input'))input.disabled=false;
+   updatePacket();
+  }
+ }
+});
 async function printForm(d,type){
  const grid=await api('/api/docs/'+d.id+'/print-'+type);
  printGrid(grid,type);
 }
-function printGrid(grid,type){
- if(type==='waybill'&&grid.pages){
+function printTables(grid,type){
+ if(grid.pages){
   const sheets=grid.pages.map(page=>{
    const table=document.createElement('table');
-   table.className='excel-paper waybill';
+   table.className='excel-paper '+(grid.widths.length>26?'waybill':'custom');
    const cols=document.createElement('colgroup');
    for(const w of grid.widths){const c=document.createElement('col');c.setAttribute('width',w+'%');cols.append(c)}
    table.append(cols);
@@ -428,9 +653,7 @@ function printGrid(grid,type){
    }
    return table;
   });
-  $('#paper').replaceChildren(...sheets);
-  window.print();
-  return;
+  return sheets;
  }
  const wrap=document.createElement('table');
  wrap.className='excel-paper '+(['movement','picking'].includes(type)?'movement':grid.widths.length>10?'narrow':'');
@@ -447,7 +670,10 @@ function printGrid(grid,type){
    const td=row.insertCell();td.className='s'+style;td.colSpan=span;td.textContent=txt;
   }
  }
- $('#paper').replaceChildren(wrap);
+ return [wrap];
+}
+function printGrid(grid,type){
+ $('#paper').replaceChildren(...printTables(grid,type));
  window.print();
 }
 
@@ -468,7 +694,8 @@ function doc(){
   ?'<a class="btn" href="/api/docs/'+d.id+'/movement-xlsx" download data-saved-export>'+(k==='shipment'?'Расходная накладная':'Возврат покупателя')+' · Excel</a>'+(k==='shipment'?btn('print-movement','Печатать расходную накладную'):''):'';
  const picking=db.layoutInfo&&canPrint&&k==='shipment'
   ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
- const setup=db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'';
+ const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
+ const setup=packet+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
  const printMenu=(canPrint?customPrint(d):'')+movement+picking+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
@@ -574,9 +801,9 @@ function layouts(){
  return '<div class="bar"><h1>Печатные формы</h1>'+(layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
  '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(db.titles),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+
- (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a>':'')+
+ (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 26 столбцов и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать строку товаров. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div>'+(isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>')+'</details>'+
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать строку товаров. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div>'+(isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map(t=>[esc(db.titles[t.kind]),esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
 const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
@@ -596,6 +823,7 @@ function settings(){
 function render(){
  header();
  main.innerHTML=(err?'<div class="error" role="alert">'+esc(err)+'</div>':'')+(draft?doc():db.titles[section]?listDocs():['stock','turnover'].includes(section)?stockPage():section==='contracts'?contracts():section==='tasks'?tasksPage():['cash','balances'].includes(section)?balancePage():['catalog','clients'].includes(section)?directory():section==='layouts'?layouts():section==='settings'?settings():'<h1>'+esc(active)+'</h1><p class="info">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');
+ if(!draft&&db.titles[section])bindColumns();
 }
 function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
@@ -624,7 +852,7 @@ function onInput(e){
  const tax=$('#tax-summary');if(tax)tax.textContent=taxSummary();
 }
 main.addEventListener('input',onInput);
-main.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='quick-search'){query=e.target.value.trim();render();}});
+main.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='quick-search'){pageIndex=0;query=e.target.value.trim();render();}});
 document.addEventListener('click',async e=>{
  if(e.target.closest('[data-saved-export]')&&dirty()){e.preventDefault();notice('Сначала сохрани изменения.');return;}
  const b=e.target.closest('button[data-act]');if(!b||pending||!db)return;
@@ -636,6 +864,7 @@ document.addEventListener('click',async e=>{
   else if(a==='new'){openedPage=section;draft=empty(section);snapshot=JSON.stringify(draft);detail='items';err='';render();}
   else if(a==='open')await openDoc(b.dataset.id);
   else if(a==='close')go(draft?.kind||openedPage||section);
+  else if(a==='packet'){pending=true;await openPacket()}
   else if(a==='layout-open'){
    if(dirty()){notice('Сначала сохрани изменения.');return}
    layoutKind=draft.kind;layoutOrigin=draft.id;go('layouts','Моя компания');
@@ -647,7 +876,10 @@ document.addEventListener('click',async e=>{
   }
   else if(a==='layout-toggle'){pending=true;await api('/api/layouts',{id:b.dataset.id,rev:b.dataset.rev});await refresh();render()}
   else if(a==='mode'){view=b.dataset.view;render()}
-  else if(a==='sort'){sign=sortKey===b.dataset.sort?-sign:1;sortKey=b.dataset.sort;render()}
+  else if(a==='columns')columnEditor(viewSettings())
+  else if(a==='as-table'||a==='print-table'){pending=true;await exportJournal(a==='print-table',true)}
+  else if(a==='page-back'||a==='page-next'){pageIndex+=a==='page-next'?1:-1;render()}
+  else if(a==='sort'){pageIndex=0;sign=sortKey===b.dataset.sort?-sign:1;sortKey=b.dataset.sort;render()}
   else if(a==='uncheck'){selection.clear();render()}
   else if(a==='journal-export'||a==='journal-print'){pending=true;await exportJournal(a==='journal-print')}
   else if(a==='change-status'){pending=true;await changeOrders(visible.filter(d=>selection.has(d.id)),{status:$('#batch-status').value})}
@@ -669,8 +901,8 @@ document.addEventListener('click',async e=>{
    render();
   }
   else if(a==='filters'){filtersOn=!filtersOn;render();}
-  else if(a==='filter-clear'){query='';criteria={};render();}
-  else if(a==='search'){query=$('#quick-search').value.trim();render();}
+  else if(a==='filter-clear'){pageIndex=0;query='';criteria={};render();}
+  else if(a==='search'){pageIndex=0;query=$('#quick-search').value.trim();render();}
   else if(a==='detail'){detail=b.dataset.detail;render();}
   else if(a==='pick'){pending=true;await openPicker();}
   else if(a==='clear-reserve'){draft.reserve=false;draft.items.forEach(x=>x.reserve_qty='0');render();}
@@ -710,7 +942,7 @@ main.addEventListener('submit',async e=>{
  if(['task-form','filters'].includes(formId)){
   e.preventDefault();if(pending)return;
   const data=Object.fromEntries(new FormData(e.target));
-  if(formId==='filters'){criteria=data;query=$('#quick-search').value.trim();render();return}
+  if(formId==='filters'){pageIndex=0;criteria=data;query=$('#quick-search').value.trim();render();return}
   pending=true;
   try{
    await api('/api/tasks',{...data,doc:draft.id});await refresh();

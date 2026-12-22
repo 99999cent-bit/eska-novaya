@@ -224,12 +224,55 @@ def footer(d,org):
     yield 9.75,[('E:G','М.П.',17),('H:O',date(get('release_date')),14),('AI:AK','М.П.',17),('AN:AW',date(get('receipt_date')),14)]
 
 
-def workbook(d,p,base,codes):
-    rows,merges,row=sheet_builder()
+# The editable form shares the printed cell layout. Its only variable row is 33.
+# Page subtotals are reserved for the built-in version with explicit pagination.
+FORM_FIELDS={
+    'A7':'ОтправительТОРГ','BB7':'КодОтправителя','A10':'Подразделение','BB11':'ОКДП',
+    'H13':'ПолучательТОРГ','BB13':'КодПолучателя','BB15':'КодПоставщика','H16':'ПоставщикТОРГ',
+    'BB18':'КодПлательщика','H19':'ПлательщикТОРГ','BB21':'НомерОснованияТОРГ','H22':'ВидОснованияТОРГ',
+    'BB23':'ДатаОснованияТОРГ','A24':'ДоставкаТОРГ','BB24':'НомерТН','A25':'СведенияТН',
+    'BB25':'ДатаТН','BB26':'ВидОперации','A28':'ПредупреждениеНДС',
+    'AF34':'ВсегоМест','AH34':'ВсегоБрутто','AK34':'КоличествоТОРГ','AW34':'СуммаНалога',
+    'Q36':'ЛистовПриложения','F37':'ПозицийПрописью','AP38':'ВсегоНетто','Y39':'НеттоПрописью',
+    'F41':'МестПрописью','Y41':'БруттоПрописью','R44':'ЛистовСертификатов',
+    'A48':'ПриложенияТОРГ','AH48':'ДоверенноеЛицо','I49':'ДолжностьРуководителя',
+    'AI49':'ДолжностьПринявшего','AI51':'ДолжностьПолучателя','I53':'ДолжностьОтпустившего'}
+
+def frame(d,p):
     org=dict(p['org'],name=d['organization'])
-    head=list(heading(d,p,org))
-    tail=list(footer(d,org))
-    data=[item_row(i,d,x,org,codes) for i,x in enumerate(d['items'],1)]
+    return [*heading(d,p,org),*table_head(False),None,total(d['items'],org,d,True),*footer(d,org)]
+
+def form_values(d,p):
+    result={}
+    for n,entry in enumerate(frame(d,p),1):
+        if not entry:continue
+        for ref,value,*_ in entry[1]:
+            key=FORM_FIELDS.get(ref.split(':')[0]+str(n))
+            if key:result[key]=value if value is not None else ''
+    return result
+
+def template(base):
+    rows,merges,emit=builder()
+    empty=dict(organization='',num=0,date='',total=0,items=[],vat_mode='without')
+    entries=frame(empty,dict(org={},payer={},consignee={}))
+    keys=dict(FORM_FIELDS,W27='Номер',AC27='Дата',AQ34='БезНДС',BA34='Итого',AP40='ВсегоБрутто',
+              AK44='ДоверенностьНомер',AR44='ДоверенностьДата',AH45='ДоверенностьКем',A47='Прописью',
+              V49='Руководитель',AX49='Принял',V51='Бухгалтер',AX51='Получил',W53='Отпустил',
+              H55='ДатаОтпуска',AN55='ДатаПолучения')
+    tokens=('№','НаименованиеТОРГ','Артикул','Ед','КодОКЕИ','Упаковка','ВОдномМесте',
+            'Мест','Брутто','Количество','ЦенаБезНДС','БезНДССтроки','Ставка','НДССтроки','Сумма')
+    entries[32]=(12,list(zip(COLUMNS,['{{'+key+'}}' for key in tokens],(4,5,4,4,4,4,7,7,7,7,6,6,4,6,6))))
+    for n,(h,cells) in enumerate(entries,1):
+        output=[]
+        for ref,value,*fmt in cells:
+            key=keys.get(ref.split(':')[0]+str(n))
+            output.append((ref,'{{'+key+'}}' if key else value,*fmt))
+        emit((h,output))
+    return styled_workbook(rows,merges,[v/256 for v in WIDTHS],29,'ТОРГ-12',base,
+                           last='BD',header_end=32,styles=styles())
+
+def builder():
+    rows,merges,row=sheet_builder()
     def emit(entry):
         h,cells=entry
         n=len(rows)+1
@@ -241,6 +284,14 @@ def workbook(d,p,base,codes):
                 end=None
             output.append((start,value,style,end or None))
         row(h,output)
+    return rows,merges,emit
+
+def workbook(d,p,base,codes):
+    rows,merges,emit=builder()
+    org=dict(p['org'],name=d['organization'])
+    head=list(heading(d,p,org))
+    tail=list(footer(d,org))
+    data=[item_row(i,d,x,org,codes) for i,x in enumerate(d['items'],1)]
     def size(entries):return sum(h for h,_ in entries)
     breaks=[]
     start=0

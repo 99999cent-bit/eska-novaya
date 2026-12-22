@@ -4,10 +4,10 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print
+import movement_print,torg12
 from torg12 import basis_details
 from invoice_print import describe
-from order_print import amount_in_words,sheet_builder,styled_workbook
+from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
 from vat import printable_line,printable_totals
 
 SCHEMA="""create table if not exists templates(
@@ -34,10 +34,14 @@ SHIPPING_TOKENS={'ДоверенностьНомер':'authority_no','Довер
 FIXED+=tuple(SHIPPING_TOKENS)
 LINE+=('БезНДССтроки','ОКЕИ','Упаковка','Мест','Брутто','ТоварСПараметрами','Штрихкод','Ячейка')
 LINE+=('Нетто','ВОдномМесте')
+MAX_COLS=64
+WAYBILL_FIELDS=tuple(torg12.FORM_FIELDS.values())
+WAYBILL_LINES=('НаименованиеТОРГ','КодОКЕИ','ЦенаБезНДС')
 
 def example(base,kind=None):
     """Keep the original generic example available to existing installations."""
     if kind=='picking':return movement_print.picking_basis(base)
+    if kind=='torg12':return torg12.template(base)
     if kind:return basis(base,kind)
     rows,merges,row=sheet_builder()
     row(34,[('A','{{Документ}} № {{Номер}} от {{Дата}}',2,'J')])
@@ -111,7 +115,7 @@ def basis(base,kind):
     return styled_workbook(rows,merges,widths,hdr,'Макет',base)
 
 def parse(raw):
-    def require(ok,message='Поддерживается один лист XLSX, до 26 столбцов и 400 строк.'):
+    def require(ok,message='Поддерживается один лист XLSX, до 64 столбцов и 400 строк.'):
         if not ok:raise ValueError(message)
     def read(name):
         data=z.read(name)
@@ -123,7 +127,8 @@ def parse(raw):
         names=z.namelist()
         require(len(names)<100 and len(names)==len(set(names)) and sum(m.file_size for m in z.infolist())<3000000,'Уменьшите размер макета.')
         require(not any(re.search('vbaProject|externalLinks|embeddings|drawings|media/',n,re.I) for n in names),'Макросы, изображения и внешние ссылки не поддерживаются.')
-        require(len(list(read('xl/workbook.xml').iter(NS+'sheet')))==1)
+        book=read('xl/workbook.xml')
+        require(len(list(book.iter(NS+'sheet')))==1)
         sheet=read('xl/worksheets/sheet1.xml')
         require(not any(t.tag==NS+'f' for t in sheet.iter()),'Вместо формул используйте поля из словаря.')
         styles=read('xl/styles.xml')
@@ -131,35 +136,38 @@ def parse(raw):
         for child in list(styles):
             if child.tag not in {NS+k for k in ('numFmts','fonts','fills','borders','cellStyleXfs','cellXfs','cellStyles','dxfs','tableStyles','colors')}:styles.remove(child)
         strings=[text(si) for si in read('xl/sharedStrings.xml').iter(NS+'si')] if 'xl/sharedStrings.xml' in names else []
-        widths=[12.0]*26
+        widths=[12.0]*MAX_COLS
         for el in sheet.iter(NS+'col'):
-            for i in range(max(1,int(el.get('min'))),min(26,int(el.get('max')))+1):
+            for i in range(max(1,int(el.get('min'))),min(MAX_COLS,int(el.get('max')))+1):
                 widths[i-1]=min(130,max(1,float(el.get('width','12'))))
         landscape=any(t.get('orientation')=='landscape' for t in sheet.iter(NS+'pageSetup'))
         merges={};occupied=set();end=1;vertical=[]
         for item in sheet.iter(NS+'mergeCell'):
-            m=re.fullmatch(r'([A-Z])(\d+):([A-Z])(\d+)',item.get('ref'))
-            require(m and m[1]<=m[3] and 1<=int(m[2])<=int(m[4])<=400)
+            m=re.fullmatch(r'([A-Z]{1,2})([1-9]\d{0,2}):([A-Z]{1,2})([1-9]\d{0,2})',item.get('ref'))
+            require(m and column_number(m[1])<=column_number(m[3])<=MAX_COLS and 1<=int(m[2])<=int(m[4])<=400)
             first,last=int(m[2]),int(m[4])
             anchor=m[1]+m[2]
             for n in range(first,last+1):
-                for i in range(ord(m[1]),ord(m[3])+1):
-                    coord=chr(i)+str(n)
+                for i in range(column_number(m[1]),column_number(m[3])+1):
+                    coord=column_name(i)+str(n)
                     require(coord not in occupied and coord not in merges,'В макете пересекаются объединённые ячейки.')
                     if coord!=anchor:occupied.add(coord)
             if first!=last:vertical.append((m[1],first,m[3],last))
             merges[anchor]=m[3] if first==last and m[1]!=m[3] else None
-            end=max(end,ord(m[3])-64)
+            end=max(end,column_number(m[3]))
         rows={};repeat=set();found=False
         for row in sheet.iter(NS+'row'):
             n=int(row.get('r'))
-            require(1<=n<=400)
+            require(1<=n<=400 and n not in rows)
             cells=[]
+            seen=set()
             for cell in row.findall(NS+'c'):
                 pos=cell.get('r')
-                require(re.fullmatch('[A-Z]'+str(n),pos))
+                match=re.fullmatch('([A-Z]{1,2})'+str(n),pos)
+                require(match and column_number(pos)<=MAX_COLS and pos not in seen)
+                seen.add(pos)
                 if pos in occupied:continue
-                end=max(end,ord(pos[0])-64)
+                end=max(end,column_number(pos))
                 style=int(cell.get('s',0))
                 require(0<=style<len(styles.find(NS+'cellXfs')))
                 t=cell.get('t','n')
@@ -174,9 +182,9 @@ def parse(raw):
                     require('{{' not in plain and '}}' not in plain,'Проверьте скобки в поле '+pos+'.')
                     for key in TOKEN.findall(v):
                         found=True
-                        require(key in FIXED+LINE,'Неизвестное поле «'+key[:60]+'».')
-                        if key in LINE:repeat.add(n)
-                cells.append((pos[0],v,style,merges.get(pos)))
+                        require(key in FIXED+LINE+WAYBILL_FIELDS+WAYBILL_LINES,'Неизвестное поле «'+key[:60]+'».')
+                        if key in LINE+WAYBILL_LINES:repeat.add(n)
+                cells.append((match[1],v,style,merges.get(pos)))
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
         require(found,'Добавьте поля из словаря, например {{Номер}}.')
         require(len(repeat)<=1,'Все поля позиции должны быть в одной строке.')
@@ -184,13 +192,21 @@ def parse(raw):
         for _,first,_,last in vertical:
             require(not line or not first<=line<=last,'Объединение по вертикали пересекает строку товаров.')
             rows.setdefault(last,(15,[]))
-        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical
+        titles=None
+        for el in book.iter(NS+'definedName'):
+            if el.get('name')!='_xlnm.Print_Titles':continue
+            match=re.search(r'!\$?(\d+):\$?(\d+)(?:,|$)',el.text or '')
+            if match:
+                first,last=map(int,match.groups())
+                if 1<=first<=last<(line or max(rows)+1):titles=(first,last)
+        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles
 
 def upload(s,p,kind):
     try:
         raw=b64decode(p.get('file',''),validate=True)
         if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
-        _,repeat,*_=parse(raw)
+        source,repeat,*_=parse(raw)
+        if kind!='shipment' and waybill_keys(source):raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
         if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
     except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
     except Exception:raise s.Bad('Не удалось разобрать XLSX. Скачайте пример и проверьте структуру.')
@@ -276,6 +292,10 @@ def fields(s,c,d):
     values.extend(date(meta.get(k)) if k.endswith('_date') else meta.get(k,'') for k in SHIPPING_TOKENS.values())
     return dict(zip(FIXED,values)),org
 
+def waybill_keys(source):
+    return any(key in WAYBILL_FIELDS+WAYBILL_LINES for _,cells in source.values()
+               for _,v,_,_ in cells if isinstance(v,str) for key in TOKEN.findall(v))
+
 def render(s,c,d,ident=None,*,raw=None):
     if d['kind'] in ('shipment','return') and (not d['posted'] or d['status']=='cancel'):
         raise s.Bad('Сначала проведите документ.')
@@ -283,8 +303,10 @@ def render(s,c,d,ident=None,*,raw=None):
         t=c.execute('select * from templates where id=? and active=1 and kind=?',(ident,d['kind'])).fetchone()
         if not t:raise s.Bad('Выберите активный шаблон этого документа.')
         raw=t['file']
-    source,repeat,widths,landscape,styles,vertical=parse(raw)
+    source,repeat,widths,landscape,styles,vertical,titles=parse(raw)
     f,org=fields(s,c,d)
+    detailed=waybill_keys(source)
+    if detailed:f.update(torg12.form_values(d,parties(s,c,d)))
     items=d['items']
     if repeat and any('{{Ячейка}}' in str(v) for _,v,_,_ in source[repeat][1]):
         def slot_key(item):
@@ -300,6 +322,7 @@ def render(s,c,d,ident=None,*,raw=None):
         merged.append(f'<mergeCell ref="{left}{first+shift}:{right}{last+shift}"/>')
         spans[left,first]=(right,sum(source.get(i,(15,[]))[0] for i in range(first+1,last+1)))
         if last==header:header_start=min(header_start,first)
+    if titles:header_start,header=titles
     def sub(v,fields):
         if not isinstance(v,str):return v
         m=TOKEN.fullmatch(v)
@@ -319,14 +342,17 @@ def render(s,c,d,ident=None,*,raw=None):
                     *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
                     x.get('barcode',''),x.get('slot',''),
                     *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
+                if detailed:
+                    _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
+                    values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))
             filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
             actual=height
             for (a,val,style,end),(_,original,_,_) in zip(filled,cells):
                 if isinstance(val,str) and isinstance(original,str) and TOKEN.search(original):
                     right,extra=spans.get((a,n),(end or a,0))
-                    width=max(1,sum(widths[ord(a)-65:ord(right)-64])*.88)
+                    width=max(1,sum(widths[column_number(a)-1:column_number(right)])*.88)
                     count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
                     if count>1:actual=max(actual,min(408,14*count+6-extra))
             row(actual,filled)
     return styled_workbook(rows,merged,widths,header_start,'Документ',s.workbook,landscape,
-                           chr(64+len(widths)),header,styles)
+                           column_name(len(widths)),header,styles)

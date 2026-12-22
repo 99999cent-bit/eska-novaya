@@ -1,7 +1,7 @@
 """Operations share the caller's SQLite transaction. Amounts in kopecks, quantities in thousandths."""
 import datetime as dt
 import json
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from order_print import sheet_builder, styled_workbook, amount_in_words, column_number
 from invoice_print import describe
 from vat import printable_totals, printable_line
@@ -133,7 +133,21 @@ def update_orders(s,c,p):
         history(c,d['id'],'Изменён статус заказа' if status else 'Изменена плановая дата отгрузки')
     return {'count':len(records)}
 
-def waybill_pages(page,widths,ns):
+def custom_formats(styles,ns):
+    """Excel can renumber the same styles and custom formats on save."""
+    numbers={'2':'0.00','4':'#,##0.00'}
+    numbers.update((el.get('numFmtId'),el.get('formatCode')) for el in styles.iter(ns+'numFmt'))
+    seen={}
+    result=[]
+    for i,xf in enumerate(styles.find(ns+'cellXfs')):
+        align=xf.find(ns+'alignment')
+        attrs=tuple(sorted(align.attrib.items())) if align is not None else ()
+        signature=(tuple(xf.get(k,'0') for k in ('numFmtId','borderId','fillId','fontId')),attrs)
+        code=numbers.get(xf.get('numFmtId'))
+        result.append((seen.setdefault(signature,i),code in ('0.00','#,##0.00')))
+    return result
+
+def waybill_pages(page,widths,ns,formats=None):
     """Keep row and column spans, including blank space occupied by prior rows."""
     breaks={int(el.get('id')) for el in page.iter(ns+'brk')}
     spans={}
@@ -162,26 +176,34 @@ def waybill_pages(page,widths,ns):
             if down>1:
                 for j in range(col,col+span):covered[j]=n+down-1
             style=int(cell.get('s','0'))
+            if formats is None:money=style in (6,8)
+            else:style,money=formats[style]
             value=cell.findtext(ns+'v')
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
-            elif style in (6,8):value=f'{Decimal(value):.2f}'.replace('.',',')
+            elif money:
+                value=str(Decimal(value).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)).replace('.',',')
             else:value=value.replace('.',',')
             cells.append([style,span,value,down])
             col+=span
         pages[-1].append([float(row.get('ht')),cells])
         if n in breaks:pages.append([])
-    return dict(pages=pages,widths=[round(w*100/sum(widths),4) for w in widths])
+    return dict(pages=pages,widths=[round(w*100/sum(widths),4) for w in widths],
+                landscape=page.find(ns+'pageSetup').get('orientation')=='landscape')
 
-def print_grid(data):
+def print_grid(data,custom=False):
     """Read our own styled XLSX to keep browser print and export on the same data."""
     from io import BytesIO
     from zipfile import ZipFile
     from xml.etree import ElementTree as tree
+    ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    formats=None
     with ZipFile(BytesIO(data)) as z:
         page=tree.fromstring(z.read('xl/worksheets/sheet1.xml'))
-    ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+        if custom:
+            styles=tree.fromstring(z.read('xl/styles.xml'))
+            formats=custom_formats(styles,ns)
     widths=[float(n.get('width')) for n in page.iter(ns+'col')]
-    if len(widths)==56:return waybill_pages(page,widths,ns)
+    if custom or len(widths)>26:return waybill_pages(page,widths,ns,formats)
     def col(ref):
         return ord(ref[0])-65
     spans={}
@@ -207,4 +229,5 @@ def print_grid(data):
             cells.append([style,span,value])
             offset=start+span
         rows.append(cells)
-    return dict(rows=rows,widths=[round(x*100/sum(widths),2) for x in widths])
+    return dict(rows=rows,widths=[round(x*100/sum(widths),2) for x in widths],
+                landscape=page.find(ns+'pageSetup').get('orientation')=='landscape')

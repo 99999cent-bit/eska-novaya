@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates, import_export, journal_print
+import sys, workflow, templates, import_export, journal_print, print_packet
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -26,7 +26,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -448,6 +448,13 @@ def main():
       if not 0<n<=1000000:return self.result({'error':'Слишком большой запрос.'},413)
       p=json.loads(self.rfile.read(n)); 
       if not isinstance(p,dict):raise Bad('Некорректный запрос.')
+      if path in ('/api/packet-pdf','/api/packet-print'):
+       c.execute('begin')
+       books=print_packet.prepare(app,c,p)
+       c.rollback()  # release the read transaction before starting LibreOffice
+       if path=='/api/packet-print':return self.result(print_packet.print_data(books))
+       return self.send(print_packet.pdf(app,books),'application/pdf',
+                        extra={'Content-Disposition':f'attachment; filename="eska-set-{parse_id(p["source"])}.pdf"'})
       if path in ('/api/journal-xlsx','/api/journal-print'):
        c.execute('begin')
        raw=journal_print.report(app,c,p)
@@ -456,6 +463,7 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/journal-view':r=journal_print.save_view(app,c,p)
        elif path=='/api/import-preview':r=import_export.preview(app,c,p)
        elif path=='/api/import-apply':r=import_export.apply(app,c,p)
        elif path=='/api/layouts':r=templates.save(app,c,p)
@@ -504,7 +512,7 @@ def main():
       if path=='/api/layout-example':raw=templates.example(workbook)
       elif path.startswith('/api/layout-example/'):
        kind=path[len('/api/layout-example/'):]
-       if kind not in TITLES and kind!='picking':raise Bad('Неизвестный вид документа.')
+       if kind not in TITLES and kind not in ('picking','torg12'):raise Bad('Неизвестный вид документа.')
        raw=templates.example(workbook,kind)
        filename+='-'+kind
       else:
@@ -534,7 +542,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -547,6 +555,9 @@ def main():
      if path.startswith('/api/docs/'):
       c.execute('begin')
       parts=path.split('/'); d=get(c,parse_id(parts[3]))
+      if len(parts)==5 and parts[4]=='packet':
+       return self.result(dict(rev=d['rev'],documents=print_packet.options(app,c,d),
+                               pdf=print_packet.available(),limit=print_packet.LIMIT))
       if len(parts)==5 and parts[4]=='contract-xlsx':
        return self.send(workflow.contract_book(app,c,d['id']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="contract-{d["id"]}.xlsx"'})
       if len(parts)==5 and parts[4]=='portrait-xlsx':
