@@ -1,4 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
+import acceptance_print
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -409,6 +410,10 @@ def waybill_export(c,d,portrait=False):
 def upd_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':raise Bad('Проект УПД можно выгрузить только из проведённой отгрузки.')
  return upd_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
+def supplemental_export(c,d,form):
+ if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
+  raise Bad('Эта форма доступна только из действующей проведённой отгрузки.')
+ return acceptance_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,form)
 def movement_export(c,d):
  if d['kind'] not in ('shipment','return'):raise Bad('Выберите отгрузку или возврат покупателя.')
  return templates.render(app,c,d,raw=templates.example(workbook,d['kind']))
@@ -529,6 +534,7 @@ def main():
       elif path.startswith('/api/layout-example/'):
        kind=path[len('/api/layout-example/'):]
        if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
+       elif kind in acceptance_print.FORMS:raw=acceptance_print.layout_basis(workbook,kind)
        elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
        else:raise Bad('Неизвестный вид документа.')
        filename+='-'+kind
@@ -602,6 +608,14 @@ def main():
        if not t:raise Bad('Макет изменён или скрыт. Обновите список.')
        raw=templates.render(app,c,d,raw=t['file'])
        return self.result(workflow.print_grid(raw,custom=True))
+      if len(parts)==5 and parts[4] in acceptance_print.ROUTES:
+       query=up.parse_qs(up.urlparse(self.path).query)
+       if parse_id(query.get('rev',[''])[0])!=d['rev']:
+        raise Bad('Документ изменился. Откройте его заново.')
+       form,printing=acceptance_print.ROUTES[parts[4]]
+       raw=supplemental_export(c,d,form)
+       if printing:return self.result(workflow.print_grid(raw,custom=True))
+       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{form}-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4].startswith('print-'):
        reports={'picking':picking_export,'movement':movement_export,'order':order_export,'invoice':invoice_export,'spec':specification_export,'waybill':lambda c,d:waybill_export(c,d,True),'upd':upd_export,'contract':lambda c,d:workflow.contract_book(app,c,d['id'])}
        name=parts[4][6:]
