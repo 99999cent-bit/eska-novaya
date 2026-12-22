@@ -1,0 +1,118 @@
+"""Offline diagnostic for two filled, synthetic spreadsheets. No cell values in output."""
+import argparse
+from collections import Counter
+import datetime
+from pathlib import Path
+
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+
+
+def cell_ref(row,col):
+    return get_column_letter(col)+str(row)
+
+
+def typed(value):
+    if isinstance(value,bool):return ('boolean',value)
+    if isinstance(value,(int,float)):return ('number',value)
+    if isinstance(value,(datetime.datetime,datetime.date,datetime.time)):return ('date',value)
+    return ('text',value)
+
+
+def xlsx(book):
+    for index,sheet in enumerate(book,1):
+        for size in sheet.column_dimensions.values():
+            size.reindex()
+            for col in range(size.min,size.max+1):
+                yield (index,'column',get_column_letter(col)),(size.width,bool(size.hidden))
+        for row,size in sheet.row_dimensions.items():
+            yield (index,'row',str(row)),(size.height,bool(size.hidden))
+        for area in sheet.merged_cells.ranges:
+            yield (index,'merge',cell_ref(area.min_row,area.min_col)),(area.max_row,area.max_col)
+        for key in ('print_title_rows','print_title_cols','print_area'):
+            yield (index,key,''),str(getattr(sheet,key))
+        for key in ('orientation','paperSize','scale','fitToHeight','fitToWidth'):
+            yield (index,key,''),getattr(sheet.page_setup,key)
+        yield (index,'fitToPage',''),sheet.sheet_properties.pageSetUpPr.fitToPage if sheet.sheet_properties.pageSetUpPr else None
+        for key in ('left','right','top','bottom','header','footer'):
+            yield (index,'margin.'+key,''),getattr(sheet.page_margins,key)
+        for key in ('row_breaks','col_breaks'):
+            yield (index,key,''),tuple((b.id,b.min,b.max) for b in getattr(sheet,key).brk)
+        if sheet.max_row*sheet.max_column>2000000:raise ValueError('Уменьшите диапазон таблицы.')
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.value is None:continue
+                addr=cell.coordinate
+                value=(cell.data_type,cell.value) if cell.data_type in ('f','e') else typed(cell.value)
+                yield (index,'value',addr),value
+                f=cell.font
+                yield (index,'font',addr),(f.name,f.sz,bool(f.b),bool(f.i))
+                yield (index,'format',addr),cell.number_format
+                yield (index,'wrap',addr),bool(cell.alignment.wrap_text)
+                yield (index,'alignment',addr),tuple(getattr(cell.alignment,k) for k in ('horizontal','vertical','indent','textRotation','shrinkToFit'))
+                yield (index,'border',addr),tuple(getattr(getattr(cell.border,k,None),'style',None) for k in ('left','top','right','bottom'))
+
+
+def xls(book):
+    import xlrd
+    for index,sheet in enumerate(book.sheets(),1):
+        for col,size in sheet.colinfo_map.items():
+            yield (index,'column',get_column_letter(col+1)),(size.width/256,bool(size.hidden))
+        for row,size in sheet.rowinfo_map.items():
+            yield (index,'row',str(row+1)),(size.height/20,bool(size.hidden))
+        for r1,r2,c1,c2 in sheet.merged_cells:
+            yield (index,'merge',cell_ref(r1+1,c1+1)),(r2,c2)
+        for row in range(sheet.nrows):
+            for col,cell in enumerate(sheet.row(row)):
+                if cell.ctype in (xlrd.XL_CELL_EMPTY,xlrd.XL_CELL_BLANK):continue
+                addr=cell_ref(row+1,col+1)
+                v=cell.value
+                if cell.ctype==xlrd.XL_CELL_DATE:v=xlrd.xldate_as_datetime(v,book.datemode)
+                if cell.ctype==xlrd.XL_CELL_BOOLEAN:v=bool(v)
+                yield (index,'value',addr),('e',v) if cell.ctype==xlrd.XL_CELL_ERROR else typed(v)
+                xf=book.xf_list[cell.xf_index]
+                f=book.font_list[xf.font_index]
+                yield (index,'font',addr),(f.name,f.height/20,bool(f.bold),bool(f.italic))
+                yield (index,'format',addr),book.format_map[xf.format_key].format_str
+                yield (index,'wrap',addr),bool(xf.alignment.text_wrapped)
+
+
+def read(path):
+    if path.suffix.lower()=='.xls':
+        import xlrd
+        book=xlrd.open_workbook(str(path),formatting_info=True,ragged_rows=True)
+        return book.sheet_names(),dict(xls(book))
+    book=load_workbook(path,keep_links=False)
+    return book.sheetnames,dict(xlsx(book))
+
+
+def compare(left,right,legacy=False):
+    """Report changed coordinates, never the contents or paths."""
+    names_a,a=left
+    names_b,b=right
+    if names_a!=names_b:yield (0,'sheets','')
+    common={'column','row','merge','value','font','format','wrap'}
+    missing=object()
+    for key in sorted(a.keys()|b.keys()):
+        if legacy and key[1] not in common:continue
+        if a.get(key,missing)!=b.get(key,missing):yield key
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Сравнение заполненных XLS/XLSX на вымышленных данных.')
+    parser.add_argument('reference',type=Path)
+    parser.add_argument('actual',type=Path)
+    args=parser.parse_args()
+    legacy=any(p.suffix.lower()=='.xls' for p in (args.reference,args.actual))
+    try:
+        changes=list(compare(read(args.reference),read(args.actual),legacy))
+    except Exception:
+        parser.error('Проверьте доступность и формат таблиц, установку openpyxl и xlrd для XLS.')
+    if legacy:print('XLS: только листы, размеры, объединения, значения, основные свойства шрифтов, числовые форматы и переносы.')
+    for sheet,feature,addr in changes[:50]:
+        print('Лист',sheet,feature,addr)
+    print('Расхождений по проверенным свойствам',len(changes),dict(Counter(k[1] for k in changes)))
+    return int(bool(changes))
+
+
+if __name__=='__main__':raise SystemExit(main())

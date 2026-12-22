@@ -68,6 +68,7 @@ function header(){
 }
 function go(s,g){
  if(!guard())return;
+ if(s!=='layouts'){journalOrigin=null;layoutOrigin=null}
  if(s!==section){pageIndex=0;query='';criteria={};filtersOn=false;sortKey='date';sign=-1;selection.clear()}draft=null;err='';
  section=s;active=g||Object.keys(groups).find(k=>groups[k].some(x=>x[0]===s))||active;render();
 }
@@ -279,12 +280,13 @@ function bindColumns(){
   });
  });
 }
-async function exportJournal(print,asShown=false){
+async function exportJournal(print,asShown=false,layout=null){
  const menu=main.querySelector('details.menu[open]');
  if(menu)menu.open=false;
  const rows=visible.filter(d=>!selection.size||selection.has(d.id)).map(({id,rev})=>({id,rev}));
  if(!rows.length)throw Error('Нет документов для печати.');
  const payload={kind:section,rows};
+ if(layout)Object.assign(payload,{layout:layout.id,layoutRev:layout.rev});
  if(asShown)payload.viewRev=viewSettings().rev;
  if(print){printGrid(await api('/api/journal-print',payload),'journal');return}
  const response=await fetch('/api/journal-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -308,8 +310,15 @@ function listDocs(){
  const journalTitle=order?'Список заказов':'Список возвратов';
  const standard=journal?btn('journal-export',journalTitle+' · Excel')+btn('journal-print','Распечатать список'):'';
  const projection=config?btn('as-table','Excel как в таблице')+btn('print-table','Печать как в таблице'):'';
- const exportMenu=(journal||config)&&all.length?menu('Печать',standard+projection+
-   '<small>'+(selection.size?'Выбрано '+selection.size:'Все строки по фильтру · '+all.length)+'</small>'):'';
+ const journalKind='list-'+section;
+ const setup=db.layoutInfo?.journals?.[journalKind]?btn('journal-setup','Настроить...')+
+   '<a class="btn" href="/api/layout-example/'+journalKind+'" download>Скачать основу списка</a>':'';
+ const layouts=(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===journalKind).map(t=>
+   btn('journal-custom',esc(t.title)+' · Excel','list-layout','data-id="'+t.id+'"')+
+   btn('journal-custom-print',esc(t.title)+' · Печать','list-layout','data-id="'+t.id+'"')).join('');
+ const actions=all.length?standard+projection+layouts+
+   '<small>'+(selection.size?'Выбрано '+selection.size:'Все строки по фильтру · '+all.length)+'</small>':'';
+ const exportMenu=(journal||config)&&(actions||setup)?menu('Печать',actions+setup):'';
  const toolbar='<div class="bar"><h1>'+esc(title)+'</h1>'+(!isPayment(section)&&!['return','supplier_return'].includes(section)?btn('new','+ '+esc(db.titles[section]),'primary'):'')+
  btn('filters','Фильтр'+(Object.values(criteria).filter(Boolean).length?' •':''),filtersOn?'chosen':'')+'<input id="quick-search" placeholder="Номер или комментарий" aria-label="Номер или комментарий" value="'+esc(query)+'">'+btn('search','Найти')+'<span class="spacer"></span>'+
  (order?Object.entries({list:'Список',board:'Канбан',calendar:'Календарь'}).map(([k,v])=>btn('mode',v,view===k?'chosen':'','data-view="'+k+'"')).join(''):'')+(!order||view==='list'?exportMenu+extra:'')+'</div>'+filters();
@@ -653,6 +662,23 @@ function printTables(grid,type){
    }
    return table;
   });
+  if(type==='journal'){
+   const table=sheets[0];
+   const group=document.createElement('div');
+   group.className='journal-layout '+(grid.landscape?'wide-page':'portrait-page');
+   if(grid.titles){
+    const [first,last]=grid.titles, rows=Array.from(table.rows);
+    if(first>1){
+     const intro=table.cloneNode(false);
+     intro.append(table.querySelector('colgroup').cloneNode(true));
+     intro.createTBody().append(...rows.slice(0,first-1));
+     group.append(intro);
+    }
+    table.createTHead().append(...rows.slice(first-1,last));
+   }
+   group.append(...sheets);
+   return [group];
+  }
   return sheets;
  }
  const wrap=document.createElement('table');
@@ -785,7 +811,7 @@ async function applyImport(form){
  const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates,update_only:!!values.update_only});
  await refresh();importBox.close();render();notice('Импорт завершён: создано '+result.created+', обновлено '+result.updated+', пропущено '+result.skipped);
 }
-let layoutKind='order',layoutOrigin=null;
+let layoutKind='order',layoutOrigin=null,journalOrigin=null;
 function versionLinks(t){
  const current='<a href="/api/layouts/'+t.id+'" download>Скачать</a> · Версия '+t.version;
  const attrs='data-id="'+t.id+'" data-rev="'+t.rev+'"';
@@ -794,17 +820,53 @@ function versionLinks(t){
  return current+'<details><summary>Версии</summary><form class="replace-layout" '+attrs+'><input required type="file" name="file" accept=".xlsx" aria-label="Новая версия">'+
   '<button>Загрузить новую версию</button></form>'+older+'</details>';
 }
+function layoutPosition(t,i,list){
+ if(list.length<2)return '';
+ const attrs=' data-pos="'+i+'" aria-label="';
+ return '<span class="layout-move" draggable="true" data-layout-pos="'+i+'" title="Перетащите для изменения порядка">⠿ '+esc(t.title)+'</span> '+
+  btn('layout-up','↑','',attrs+'Выше · '+esc(t.title)+'"'+(i===0?' disabled':''))+
+  btn('layout-down','↓','',attrs+'Ниже · '+esc(t.title)+'"'+(i===list.length-1?' disabled':''));
+}
+async function moveLayout(from,to){
+ if(pending||section!=='layouts')return;
+ const before=db.layoutInfo.templates.filter(t=>t.kind===layoutKind).map(t=>t.id);
+ if(from===to||!before[from]||!before[to])return;
+ const after=before.slice();
+ after.splice(to,0,after.splice(from,1)[0]);
+ pending=true;
+ try{
+  await api('/api/layouts',{action:'reorder',kind:layoutKind,before,after});
+  await refresh();render();
+ }catch(ex){notice(ex.message)}finally{pending=false}
+}
+main.addEventListener('dragstart',e=>{
+ const item=e.target.closest('[data-layout-pos]');
+ if(item)e.dataTransfer.setData('text/eska-layout',item.dataset.layoutPos);
+});
+main.addEventListener('dragover',e=>{
+ if(e.target.closest('[data-layout-pos]')&&e.dataTransfer.types.includes('text/eska-layout'))e.preventDefault();
+});
+main.addEventListener('drop',e=>{
+ const item=e.target.closest('[data-layout-pos]');
+ if(item&&e.dataTransfer.types.includes('text/eska-layout')){
+  e.preventDefault();
+  moveLayout(Number(e.dataTransfer.getData('text/eska-layout')),Number(item.dataset.layoutPos));
+ }
+});
 function layouts(){
  const info=db.layoutInfo||{fixed:[],line:[],templates:[]};
  if(!db.layoutInfo)return '<h1>Печатные формы</h1><p>Загрузка макетов доступна в локальной сборке.</p>';
+ const journal=info.journals?.[layoutKind];
+ const kinds={...db.titles,...Object.fromEntries(Object.entries(info.journals||{}).map(([k,v])=>[k,v.title]))};
  const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
- return '<div class="bar"><h1>Печатные формы</h1>'+(layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
- '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(db.titles),layoutKind)+'</select></label>'+
+ return '<div class="bar"><h1>Печатные формы</h1>'+(journalOrigin?btn('journal-return','Вернуться к списку'):layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать строку товаров. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div>'+(isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+
- simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map(t=>[esc(db.titles[t.kind]),esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать повторяемую строку. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
+ '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+
+ simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
 const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
 async function uploadLayout(form){
@@ -865,11 +927,28 @@ document.addEventListener('click',async e=>{
   else if(a==='open')await openDoc(b.dataset.id);
   else if(a==='close')go(draft?.kind||openedPage||section);
   else if(a==='packet'){pending=true;await openPacket()}
+  else if(a==='journal-setup'){
+   journalOrigin={section,active,pageIndex,query,criteria,filtersOn,sortKey,sign,selection:new Set(selection)};
+   layoutKind='list-'+section;layoutOrigin=null;go('layouts','Моя компания');
+  }
+  else if(a==='journal-return'&&journalOrigin){
+   ({section,active,pageIndex,query,criteria,filtersOn,sortKey,sign,selection}=journalOrigin);
+   journalOrigin=null;render();
+  }
+  else if(a==='journal-custom'||a==='journal-custom-print'){
+   pending=true;
+   const layout=db.layoutInfo.templates.find(t=>t.id===Number(b.dataset.id)&&t.kind==='list-'+section&&t.active);
+   if(!layout)throw Error('Обновите список печатных форм.');
+   await exportJournal(a==='journal-custom-print',false,layout);
+  }
   else if(a==='layout-open'){
    if(dirty()){notice('Сначала сохрани изменения.');return}
    layoutKind=draft.kind;layoutOrigin=draft.id;go('layouts','Моя компания');
   }
   else if(a==='layout-return'){const id=layoutOrigin;await openDoc(id);layoutOrigin=null}
+  else if(a==='layout-up'||a==='layout-down'){
+   const i=Number(b.dataset.pos);await moveLayout(i,i+(a==='layout-up'?-1:1));
+  }
   else if(a==='layout-restore'){
    pending=true;await api('/api/layouts',{action:'restore',id:b.dataset.id,rev:b.dataset.rev,version:b.dataset.version});
    await refresh();render();notice('Версия восстановлена. Предыдущий макет сохранён.');

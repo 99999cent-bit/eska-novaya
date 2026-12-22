@@ -199,11 +199,17 @@ def print_grid(data,custom=False):
     formats=None
     with ZipFile(BytesIO(data)) as z:
         page=tree.fromstring(z.read('xl/worksheets/sheet1.xml'))
+        widths=[float(n.get('width')) for n in page.iter(ns+'col')]
         if custom:
             styles=tree.fromstring(z.read('xl/styles.xml'))
             formats=custom_formats(styles,ns)
-    widths=[float(n.get('width')) for n in page.iter(ns+'col')]
-    if custom or len(widths)>26:return waybill_pages(page,widths,ns,formats)
+            grid=waybill_pages(page,widths,ns,formats)
+            book=tree.fromstring(z.read('xl/workbook.xml'))
+            for field in book.iter(ns+'definedName'):
+                if field.get('name')=='_xlnm.Print_Titles':
+                    grid['titles']=[int(n.strip('$')) for n in field.text.split('!')[-1].split(':')]
+            return grid
+    if len(widths)>26:return waybill_pages(page,widths,ns,formats)
     def col(ref):
         return ord(ref[0])-65
     spans={}

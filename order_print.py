@@ -80,12 +80,15 @@ def sheet_builder():
 def order_workbook(d, client, base_workbook):
     """Build the order form from the same saved numbers as the journal."""
     rows,merged,row=sheet_builder()
-    row(22,[('A',d['organization'],1,'J')])
+    def height(text,capacity,minimum):
+        lines=sum(max(1,math.ceil(len(line)/capacity)) for line in text.split('\n'))
+        return min(408,max(minimum,lines*15+5))
+    row(height(d['organization'],90,22),[('A',d['organization'],1,'J')])
     row(12)
     date='.'.join(reversed(d['date'][:10].split('-')))
     row(29,[('A',f'ЗАКАЗ № {d["num"]:05} от {date}',2,'J')])
-    row(20,[('A','Заказчик',1,'B'),('C',client,0,'J')])
-    if d.get('address'):row(28,[('A','Доставка',1,'B'),('C',d['address'],0,'J')])
+    row(height(client,80,20),[('A','Заказчик',1,'B'),('C',client,0,'J')])
+    if d.get('address'):row(height(d['address'],80,28),[('A','Доставка',1,'B'),('C',d['address'],0,'J')])
     if d.get('due'):row(18,[('A','Срок',1,'B'),('C','.'.join(reversed(d['due'].split('-'))),0,'J')])
     row(12)
     hdr=len(rows)+1
@@ -106,9 +109,10 @@ def order_workbook(d, client, base_workbook):
     _, tax, caption=printable_totals(d)
     if tax is not None:row(20,[('A',caption,9,'I'),('J',Decimal(tax)/100,8,None)])
     row(10)
-    row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])
+    words='Итого к оплате: '+amount_in_words(d['total'])
+    row(height(words,90,24),[('A',words,1,'J')])
     if has_discount:row(18,[('A','Итог включает скидки, указанные в строках.',10,'J')])
-    if d.get('comment'):row(min(105,max(26,math.ceil(len(d['comment'])/115)*15)),[('A','Комментарий: '+d['comment'],10,'J')])
+    if d.get('comment'):row(height('Комментарий: '+d['comment'],100,26),[('A','Комментарий: '+d['comment'],10,'J')])
     widths=tuple(w/256 for w in (1499,841,8813,1133,1974,1389,2486,2230,2304,2889))
     return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
 

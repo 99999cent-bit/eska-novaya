@@ -1,7 +1,7 @@
 """Export the selected rows of a sales journal in the visible order."""
 from decimal import Decimal
 import json
-from order_print import sheet_builder,styled_workbook
+from order_print import sheet_builder,styled_workbook,column_number
 
 SCHEMA="""create table if not exists journal_views(
  kind text primary key,rev integer not null,body text not null);"""
@@ -65,11 +65,90 @@ LABELS=dict(num='№',posted='Пров.',date='Время',client='Контра�
 STATUSES=dict(new='Новый',confirmed='Подтверждён',assembled='Собран',shipped='Отгружен',
               delivered='Доставлен',returned='Возврат',cancel='Отменён')
 
+def field_name(key):
+    key={'client':'customer','status':'state'}.get(key,key)
+    captions={**BASIC,**ORDER,**END,**MORE,'currency':('Валюта',)}
+    names={'date':'ДатаВремя','due':'ПланОтгрузки','billed':'ВыставленоСчетов',
+           'channel':'КаналПродаж','address':'АдресДоставки','external_code':'ВнешнийКод'}
+    return 'Строка.'+names.get(key,captions[key][0])
+
+def schema(kind):
+    fields=[x['key'] for x in defaults(kind)]+['currency']
+    if kind=='return':fields.append('paid')
+    totals=[key for key in fields if key in ('total','paid','shipped','billed','reserved_qty')]
+    return dict(title='Список · '+TITLES[kind],keys=fields,totals=totals,
+                fixed=['Журнал','Документов','ВремяПечати']+[total_name(k) for k in totals],
+                line=['Строка.№']+[field_name(k) for k in fields])
+
+def total_name(key):
+    return field_name(key).replace('Строка.', 'Итого.')
+
+SCHEMAS={'list-'+kind:schema(kind) for kind in TITLES}
+
+def standard(kind):
+    if kind in REPORTS:
+        title,widths,keys=REPORTS[kind]
+        labels=['Номер' if kind=='return' and key=='num' else LABELS[key] for key in keys]
+    else:
+        columns=[x for x in defaults(kind) if x['shown']]
+        title=TITLES[kind]
+        widths=[round(x['width']*256/7) for x in columns]
+        keys=[x['key'] for x in columns]
+        labels=[x['title'] for x in columns]
+    return title,widths,keys,labels
+
+def basis(base,layout_kind):
+    """Match the fixed order and return forms, including the leading gutter."""
+    title,widths,keys,labels=standard(layout_kind[5:])
+    cols=[chr(65+i) for i in range(len(widths)-len(keys),len(widths))]
+    rows,merges,row=sheet_builder()
+    row(26,[(cols[0],'{{Журнал}}',2,cols[-1])])
+    row(20,[(cols[0],'Отчёт создан {{ВремяПечати}} · Документов {{Документов}}',0,cols[-1])])
+    row(32,[(col,label,3,None) for col,label in zip(cols,labels)])
+    totals=SCHEMAS[layout_kind]['totals']
+    row(32,[(col,'{{'+field_name(k)+'}}',6 if k in totals else 5,None) for col,k in zip(cols,keys)])
+    label=keys[keys.index('total')-1] if layout_kind[5:] in REPORTS else 'num'
+    row(24,[(col,'Итого:' if k==label else '{{'+total_name(k)+'}}',9 if k==label else 8,None)
+            for col,k in zip(cols,keys) if k==label or k in totals])
+    return styled_workbook(rows,merges,[v/256 for v in widths],3,title,base,True,cols[-1])
+
+def decimal(key,value):
+    return Decimal(value)/(1000 if key=='reserved_qty' else 100)
+
+def line_height(widths,cells):
+    lines=1
+    for start,value,_,end in cells:
+        width=sum(widths[column_number(start)-1:column_number(end or start)])
+        capacity=max(1,int(width*256/305))
+        count=sum(1+len(line)//capacity for line in str(value).split(chr(10)))
+        lines=max(lines,count)
+    return min(408,15*lines)
+
+def custom_report(s,c,p,selected,records):
+    kind='list-'+p['kind']
+    spec=SCHEMAS[kind]
+    layout=c.execute('select file from templates where id=? and kind=? and rev=? and active=1',
+                     (s.parse_id(p['layout']),kind,s.parse_id(p.get('layoutRev')))).fetchone()
+    if not layout:raise s.Bad('Макет списка изменён или скрыт. Обновите журнал.')
+    parsed=s.templates.parse(layout['file'],spec)
+    if len(selected)*len(parsed[2])>500000:
+        raise s.Bad('Слишком большая таблица. Уменьшите выборку или число столбцов.')
+    fixed={'Журнал':TITLES[p['kind']],'Документов':len(selected),'ВремяПечати':s.times().replace('T',' ')}
+    for k in spec['totals']:
+        fixed[total_name(k)]=decimal(k,sum(d[k] for d in selected.values()))
+    def fields(i,d):
+        v=records(d)
+        return {'Строка.№':i,**{field_name(k):decimal(k,v[k]) if k in spec['totals'] else v.get(k,'')
+                               for k in spec['keys']}}
+    return s.templates.fill(s,parsed,fixed,selected.values(),fields,TITLES[p['kind']],line_height)
+
 def report(s,c,p):
     kind=s.txt(p,'kind')
     requested=p.get('rows')
     custom='viewRev' in p
-    if kind not in (TITLES if custom else REPORTS) or not isinstance(requested,list) or not requested:
+    template='layout' in p
+    if custom and template:raise s.Bad('Выберите один вариант печати.')
+    if kind not in (TITLES if custom or template else REPORTS) or not isinstance(requested,list) or not requested:
         raise s.Bad('Выберите строки журнала.')
     docs={d['id']:d for d in s.documents(c)}
     selected={}
@@ -98,14 +177,22 @@ def report(s,c,p):
         widths=[round(x['width']*256/7) for x in columns]
         keys=[x['key'] for x in columns]
         labels=[x['title'] for x in columns]
-        if 'reserved_qty' in keys:
-            _,reserved=s.warehouse_state(list(docs.values()))
-            for d in selected.values():d['reserved_qty']=0
-            for (ident,_),qty in reserved.items():
-                if ident in selected:selected[ident]['reserved_qty']+=qty
     else:
-        title,widths,keys=REPORTS[kind]
-        labels=['Номер' if kind=='return' and key=='num' else LABELS[key] for key in keys]
+        title,widths,keys,labels=standard(kind)
+    if kind=='order' and (template or 'reserved_qty' in keys):
+        _,reserved=s.warehouse_state(list(docs.values()))
+        for d in selected.values():d['reserved_qty']=0
+        for (ident,_),qty in reserved.items():
+            if ident in selected:selected[ident]['reserved_qty']+=qty
+    def records(d):
+        values=dict(d,num=f"{d['num']:05}",posted='Да' if d['posted'] else 'Нет',
+                    date='.'.join(reversed(d['date'][:10].split('-')))+' '+d['date'][11:16],
+                    client=names.get(d['client'],''),currency='руб.',status=STATUSES.get(d['status'],d['status']))
+        values.update(customer=values['client'],state=values['status'],
+                      due='.'.join(reversed((d.get('due') or '').split('-'))) or '—')
+        for key in keys:values.setdefault(key,'')
+        return values
+    if template:return custom_report(s,c,p,selected,records)
     cols=[chr(65+i) for i in range(len(widths)-len(keys),len(widths))]
     start,end=cols[0],cols[-1]
     rows,merges,row=sheet_builder()
@@ -115,23 +202,13 @@ def report(s,c,p):
     hdr=len(rows)+1
     row(32,[(col,label,3,None) for col,label in zip(cols,labels)])
     sums={k:0 for k in keys if k in ('total','billed','paid','shipped','reserved_qty')}
-    def decimal(key,value):return Decimal(value)/(1000 if key=='reserved_qty' else 100)
     for d in selected.values():
-        values=dict(d,num=f"{d['num']:05}",posted='Да' if d['posted'] else 'Нет',
-                    date='.'.join(reversed(d['date'][:10].split('-')))+' '+d['date'][11:16],
-                    client=names.get(d['client'],''),currency='руб.',status=STATUSES.get(d['status'],d['status']))
-        if custom:
-            values.update(customer=values['client'],state=values['status'],
-                          due='.'.join(reversed((d.get('due') or '').split('-'))) or '—')
-            for key in keys:values.setdefault(key,'')
+        values=records(d)
         for key in sums:
             sums[key]+=values[key]
             values[key]=decimal(key,values[key])
-        def lines(col,key):
-            capacity=max(1,int(widths[ord(col)-65]/305))
-            return sum(1+len(line)//capacity for line in str(values[key]).split('\n'))
-        height=max(32,min(408,15*max(lines(col,key) for col,key in zip(cols,keys))))
-        row(height,[(col,values[key],7 if key=='reserved_qty' else 6 if key in sums else 5,None) for col,key in zip(cols,keys)])
+        cells=[(col,values[key],7 if key=='reserved_qty' else 6 if key in sums else 5,None) for col,key in zip(cols,keys)]
+        row(max(32,line_height([v/256 for v in widths],cells)),cells)
     label='num' if custom else keys[keys.index('total')-1]
     row(24,[(col,'Итого:' if k==label else decimal(k,sums[k]),9 if k==label else 7 if k=='reserved_qty' else 8,None)
             for col,k in zip(cols,keys) if k==label or k in sums])

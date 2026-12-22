@@ -458,7 +458,7 @@ def main():
       if path in ('/api/journal-xlsx','/api/journal-print'):
        c.execute('begin')
        raw=journal_print.report(app,c,p)
-       if path=='/api/journal-print':return self.result(workflow.print_grid(raw))
+       if path=='/api/journal-print':return self.result(workflow.print_grid(raw,custom='layout' in p))
        return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':'attachment; filename="journal.xlsx"'})
       with c:
        c.execute('begin immediate')
@@ -512,8 +512,9 @@ def main():
       if path=='/api/layout-example':raw=templates.example(workbook)
       elif path.startswith('/api/layout-example/'):
        kind=path[len('/api/layout-example/'):]
-       if kind not in TITLES and kind not in ('picking','torg12'):raise Bad('Неизвестный вид документа.')
-       raw=templates.example(workbook,kind)
+       if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
+       elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
+       else:raise Bad('Неизвестный вид документа.')
        filename+='-'+kind
       else:
        parts=path.split('/')
@@ -542,7 +543,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

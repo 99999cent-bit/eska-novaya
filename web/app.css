@@ -89,7 +89,9 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .packet-copy.wide-page{page:journalSheet}
  #paper .packet-copy .custom{font-size:8pt}
  @page journalSheet{size:A4 landscape;margin:10mm}
- #paper:has(thead){page:journalSheet}
+ #paper:has(> table thead),#paper .journal-layout.wide-page{page:journalSheet}
+ #paper .journal-layout .custom{font-size:8pt}
+ #paper .journal-layout table:first-child:not(:last-child){break-after:avoid}
  #paper .excel-paper thead{display:table-header-group}
  #paper .excel-paper{font:10pt Arial,sans-serif;table-layout:fixed;width:100%;border-collapse:collapse}
  #paper .excel-paper.narrow{font-size:7.5pt}
@@ -124,3 +126,6 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
 .tags code{user-select:all;padding:4px 6px;background:#fff;border:1px solid #d5dfe6;color:#19577e;border-radius:3px}
 .menu .dropdown{max-height:54vh;overflow:auto}
 .menu .dropdown a.btn{white-space:normal;overflow-wrap:anywhere}
+
+.menu .dropdown button.list-layout{white-space:normal;overflow-wrap:anywhere;max-width:min(310px,80vw);height:auto;text-align:left}
+.layout-move{cursor:grab;display:inline-block;padding:6px;color:var(--blue)}.layout-move:active{cursor:grabbing}

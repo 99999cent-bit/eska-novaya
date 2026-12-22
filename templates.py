@@ -13,6 +13,8 @@ from vat import printable_line,printable_totals
 SCHEMA="""create table if not exists templates(
  id integer primary key, kind text not null, title text not null, file blob not null, active integer not null default 1,
  rev integer not null default 1, unique(kind,title));
+create table if not exists template_order(
+ template integer primary key references templates(id), position integer not null);
 create table if not exists template_history(
  template integer not null references templates(id), version integer not null, file blob not null,
  primary key(template,version));"""
@@ -114,7 +116,13 @@ def basis(base,kind):
         row(32,[('A','Ответственный _____________________',0,'J')])
     return styled_workbook(rows,merges,widths,hdr,'Макет',base)
 
-def parse(raw):
+def parse(raw,schema=None):
+    if schema:
+        lines=schema['line']
+        allowed=schema['fixed']+lines
+    else:
+        lines=LINE+WAYBILL_LINES
+        allowed=FIXED+WAYBILL_FIELDS+lines
     def require(ok,message='Поддерживается один лист XLSX, до 64 столбцов и 400 строк.'):
         if not ok:raise ValueError(message)
     def read(name):
@@ -182,15 +190,16 @@ def parse(raw):
                     require('{{' not in plain and '}}' not in plain,'Проверьте скобки в поле '+pos+'.')
                     for key in TOKEN.findall(v):
                         found=True
-                        require(key in FIXED+LINE+WAYBILL_FIELDS+WAYBILL_LINES,'Неизвестное поле «'+key[:60]+'».')
-                        if key in LINE+WAYBILL_LINES:repeat.add(n)
+                        require(key in allowed,'Неизвестное поле «'+key[:60]+'».')
+                        if key in lines:repeat.add(n)
                 cells.append((match[1],v,style,merges.get(pos)))
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
-        require(found,'Добавьте поля из словаря, например {{Номер}}.')
-        require(len(repeat)<=1,'Все поля позиции должны быть в одной строке.')
+        require(found,'Добавьте поля из словаря, например '+('{{Строка.Номер}}.' if schema else '{{Номер}}.'))
+        require(len(repeat)<=1,'Все поля «Строка» должны быть в одной строке.' if schema else 'Все поля позиции должны быть в одной строке.')
+        if schema:require(repeat,'Добавьте строку документов из словаря журнала.')
         line=next(iter(repeat),None)
         for _,first,_,last in vertical:
-            require(not line or not first<=line<=last,'Объединение по вертикали пересекает строку товаров.')
+            require(not line or not first<=line<=last,'Объединение по вертикали пересекает повторяемую строку.')
             rows.setdefault(last,(15,[]))
         titles=None
         for el in book.iter(NS+'definedName'):
@@ -205,7 +214,7 @@ def upload(s,p,kind):
     try:
         raw=b64decode(p.get('file',''),validate=True)
         if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
-        source,repeat,*_=parse(raw)
+        source,repeat,*_=parse(raw,s.journal_print.SCHEMAS.get(kind))
         if kind!='shipment' and waybill_keys(source):raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
         if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
     except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
@@ -215,7 +224,21 @@ def upload(s,p,kind):
 def listing(c):
     return [dict(t) for t in c.execute('''select id,title,kind,rev,active,
         1+(select count(*) from template_history where template=templates.id) as version
-        from templates order by id desc''')]
+        from templates left join template_order on template=templates.id
+        order by position,id desc''')]
+
+def reorder(s,c,p):
+    kind=s.txt(p,'kind')
+    before=p.get('before')
+    after=p.get('after')
+    current=[t['id'] for t in listing(c) if t['kind']==kind]
+    if not current or before!=current:raise s.Bad('Порядок макетов изменился. Обновите список.')
+    if (not isinstance(after,list) or any(type(i)!=int for i in after)
+            or sorted(after)!=sorted(current)):
+        raise s.Bad('Проверьте состав списка макетов.')
+    c.executemany('insert or replace into template_order(template,position) values(?,?)',
+                  ((ident,n) for n,ident in enumerate(after)))
+    return {'ok':True}
 
 def previous(s,c,ident,version):
     row=c.execute('select file from template_history where template=? and version=?',(ident,version)).fetchone()
@@ -223,6 +246,7 @@ def previous(s,c,ident,version):
     return row['file']
 
 def save(s,c,p):
+    if p.get('action')=='reorder':return reorder(s,c,p)
     if p.get('id'):
         ident=s.parse_id(p['id'])
         t=c.execute('select * from templates where id=? and rev=?',(ident,s.parse_id(p.get('rev')))).fetchone()
@@ -240,7 +264,7 @@ def save(s,c,p):
         c.execute('update templates set file=?,rev=rev+1 where id=?',(raw,ident))
         return {'id':ident,'version':version+1}
     kind=s.txt(p,'kind');title=s.txt(p,'title',80)
-    if kind not in s.TITLES or not title:raise s.Bad('Заполните название и вид документа.')
+    if (kind not in s.TITLES and kind not in s.journal_print.SCHEMAS) or not title:raise s.Bad('Заполните название и вид документа.')
     raw=upload(s,p,kind)
     if c.execute('select 1 from templates where kind=? and title=?',(kind,title)).fetchone():raise s.Bad('Выберите другое название для новой версии.')
     return dict(id=c.execute('insert into templates(kind,title,file) values(?,?,?)',(kind,title,raw)).lastrowid)
@@ -303,7 +327,8 @@ def render(s,c,d,ident=None,*,raw=None):
         t=c.execute('select * from templates where id=? and active=1 and kind=?',(ident,d['kind'])).fetchone()
         if not t:raise s.Bad('Выберите активный шаблон этого документа.')
         raw=t['file']
-    source,repeat,widths,landscape,styles,vertical,titles=parse(raw)
+    parsed=parse(raw)
+    source,repeat=parsed[:2]
     f,org=fields(s,c,d)
     detailed=waybill_keys(source)
     if detailed:f.update(torg12.form_values(d,parties(s,c,d)))
@@ -313,12 +338,33 @@ def render(s,c,d,ident=None,*,raw=None):
             slot=item.get('slot','').casefold()
             return (not slot,[int(p) if p.isdecimal() else p for p in re.split(r'(\d+)',slot)])
         items=sorted(items,key=slot_key)
+    def item_fields(i,x):
+        net,rate,vat=printable_line(d,x,org)
+        name=x['name']
+        if x['discount']:name+=' (скидка '+str(Decimal(x['discount'])/100).replace('.',',')+'%)'
+        if rate and rate!='Без НДС':name+=' (НДС '+rate+')'
+        values={}
+        values.update(zip(LINE,[i,x['name'],x['sku'],x['unit'],Decimal(x['qty'])/1000,Decimal(x['price'])/100,
+            Decimal(x['discount'])/100,rate,'' if vat is None else Decimal(vat)/100,Decimal(x['total'])/100,
+            '' if net is None else Decimal(net)/100,x.get('okei',''),x.get('package',''),
+            *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
+            x.get('barcode',''),x.get('slot',''),
+            *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
+        if detailed:
+            _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
+            values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))
+        return values
+    return fill(s,parsed,f,items,item_fields)
+
+def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None):
+    """Expand one repeating row while preserving widths, styles and shifted merges."""
+    source,repeat,widths,landscape,styles,vertical,titles=parsed
     rows,merged,row=sheet_builder()
-    header=max(1,(repeat or 2)-1)
+    header=(repeat or 2)-1
     header_start=header
     spans={}
     for left,first,right,last in vertical:
-        shift=len(d['items'])-1 if repeat and first>repeat else 0
+        shift=len(items)-1 if repeat and first>repeat else 0
         merged.append(f'<mergeCell ref="{left}{first+shift}:{right}{last+shift}"/>')
         spans[left,first]=(right,sum(source.get(i,(15,[]))[0] for i in range(first+1,last+1)))
         if last==header:header_start=min(header_start,first)
@@ -331,21 +377,11 @@ def render(s,c,d,ident=None,*,raw=None):
         height,cells=source.get(n,(15,[]))
         for i,x in enumerate(items if repeat==n else [None],1):
             values=f.copy()
-            if x:
-                net,rate,vat=printable_line(d,x,org)
-                name=x['name']
-                if x['discount']:name+=' (скидка '+str(Decimal(x['discount'])/100).replace('.',',')+'%)'
-                if rate and rate!='Без НДС':name+=' (НДС '+rate+')'
-                values.update(zip(LINE,[i,x['name'],x['sku'],x['unit'],Decimal(x['qty'])/1000,Decimal(x['price'])/100,
-                    Decimal(x['discount'])/100,rate,'' if vat is None else Decimal(vat)/100,Decimal(x['total'])/100,
-                    '' if net is None else Decimal(net)/100,x.get('okei',''),x.get('package',''),
-                    *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
-                    x.get('barcode',''),x.get('slot',''),
-                    *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
-                if detailed:
-                    _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
-                    values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))
+            if x is not None:values.update(item_fields(i,x))
             filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
+            if n==repeat and line_height:
+                row(max(height,line_height(widths,filled)),filled)
+                continue
             actual=height
             for (a,val,style,end),(_,original,_,_) in zip(filled,cells):
                 if isinstance(val,str) and isinstance(original,str) and TOKEN.search(original):
@@ -354,5 +390,5 @@ def render(s,c,d,ident=None,*,raw=None):
                     count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
                     if count>1:actual=max(actual,min(408,14*count+6-extra))
             row(actual,filled)
-    return styled_workbook(rows,merged,widths,header_start,'Документ',s.workbook,landscape,
+    return styled_workbook(rows,merged,widths,header_start,title,s.workbook,landscape,
                            column_name(len(widths)),header,styles)
