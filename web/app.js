@@ -945,7 +945,7 @@ function versionLinks(t){
  const attrs='data-id="'+t.id+'" data-rev="'+t.rev+'"';
  const older=Array.from({length:t.version-1},(_,i)=>t.version-1-i).map(n=>
   '<p><a download href="/api/layouts/'+t.id+'/'+n+'">Версия '+n+'</a> '+btn('layout-restore','Восстановить','',attrs+' data-version="'+n+'"')+'</p>').join('');
- return current+'<details><summary>Версии</summary><form class="replace-layout" '+attrs+'><input required type="file" name="file" accept=".xlsx" aria-label="Новая версия">'+
+ return current+'<details><summary>Версии</summary><form class="replace-layout" '+attrs+'><input required type="file" name="file" accept=".xls,.xlsx" aria-label="Новая версия">'+
   '<button>Загрузить новую версию</button></form>'+older+'</details>';
 }
 function layoutPosition(t,i,list){
@@ -1005,7 +1005,7 @@ function tagDictionary(info){
  '<p>Поддерживаемые формулы из открытой справки МойСклад. Вставляйте как текст ячейки, без знака =. Для дат задайте формат ячейки «Дата» в Excel.</p>'+
  tagList(rows(data.fixed))+
  (data.line.length?'<p>Поля позиции — в одной повторяемой строке. Можно использовать маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'.</p>'+tagList(rows(data.line)):'')+
- '<p>Произвольные выражения, вложенные циклы и XLS не поддерживаются. Для старого шаблона сохраните копию как XLSX и проверьте формулы по словарю.</p></details>'+
+ '<p>Произвольные выражения и вложенные циклы не поддерживаются. XLS распознаётся как статический макет с разрешёнными тегами; формулы Excel выполнять нельзя.</p></details>'+
  '<details class="info" open><summary>Собственные теги ('+data.custom.length+')</summary>'+
  '<p>Создайте поле для выбранного вида документа. Значение вводится в карточке; значение по умолчанию относится только к новым документам. Имя и тип сохранённого поля не меняются, чтобы не нарушать старые макеты.</p>'+
  '<form class="filters" id="custom-tag-form"><label>Название поля<input name="name" maxlength="80" required placeholder="Срок гарантии"></label>'+
@@ -1024,7 +1024,8 @@ function layouts(){
  '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a>':'')+
- '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
+ '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
+ '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
  '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать повторяемую строку. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
  '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+tagDictionary(info)+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
@@ -1036,7 +1037,8 @@ async function uploadLayout(form){
  if(obj.file.size>700000)throw Error('Размер шаблона превышает 700 КБ');
  const bytes=new Uint8Array(await obj.file.arrayBuffer());let str='';
  for(let i=0;i<bytes.length;i+=16000)str+=String.fromCharCode(...bytes.subarray(i,i+16000));
- await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice(obj.id?'Новая версия сохранена':'Шаблон добавлен в меню печати');
+ const legacy=bytes[0]===0xd0&&bytes[1]===0xcf&&bytes[2]===0x11&&bytes[3]===0xe0;
+ await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice(legacy?'XLS преобразован и сохранён как XLSX':obj.id?'Новая версия сохранена':'Шаблон добавлен в меню печати');
 }
 
 function settings(){

@@ -72,7 +72,7 @@ def xls(book):
                 yield (index,'value',addr),('e',v) if cell.ctype==xlrd.XL_CELL_ERROR else typed(v)
                 xf=book.xf_list[cell.xf_index]
                 f=book.font_list[xf.font_index]
-                yield (index,'font',addr),(f.name,f.height/20,bool(f.bold),bool(f.italic))
+                yield (index,'font',addr),(f.name,f.height/20,bool(f.bold or f.weight>=700),bool(f.italic))
                 yield (index,'format',addr),book.format_map[xf.format_key].format_str
                 yield (index,'wrap',addr),bool(xf.alignment.text_wrapped)
 

@@ -64,7 +64,9 @@ def sheet_builder():
         rs=[]
         for start,value,style,end in cells:
             ref=f'{start}{n}'
-            if isinstance(value,(Decimal,int)):
+            if isinstance(value,bool):
+                rs.append(f'<c r="{ref}" s="{style}" t="b"><v>{int(value)}</v></c>')
+            elif isinstance(value,(Decimal,int)):
                 rs.append(f'<c r="{ref}" s="{style}"><v>{value}</v></c>')
             elif value is None:
                 rs.append(f'<c r="{ref}" s="{style}"/>')
@@ -116,7 +118,7 @@ def order_workbook(d, client, base_workbook):
     widths=tuple(w/256 for w in (1499,841,8813,1133,1974,1389,2486,2230,2304,2889))
     return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
 
-def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J",header_end=None,styles=None,breaks=(),scale=None):
+def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J",header_end=None,styles=None,breaks=(),scale=None,margins=None):
     cols=''.join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i,w in enumerate(widths,1))
     br=''
     if breaks:
@@ -124,10 +126,13 @@ def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,l
         br=f'<rowBreaks count="{len(breaks)}" manualBreakCount="{len(breaks)}">{cuts}</rowBreaks>'
     scaling=f'scale="{scale}"' if scale else 'fitToWidth="1" fitToHeight="0"'
     options='<printOptions horizontalCentered="1"/>' if scale else ''
+    pm={'left':.30,'right':.30,'top':.40,'bottom':.40,'header':.12,'footer':.12}
+    if margins is not None:pm.update(margins)
+    margin_xml='<pageMargins '+' '.join(f'{k}="{v:.12g}"' for k,v in pm.items())+'/>'
     sh=('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f'<sheetPr><pageSetUpPr fitToPage="{0 if scale else 1}"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
-        f'<cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData><mergeCells count="{len(merged)}">{"".join(merged)}</mergeCells>{options}'
-        '<pageMargins left="0.30" right="0.30" top="0.40" bottom="0.40" header="0.12" footer="0.12"/>'
+        f'<cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData><mergeCells count="{len(merged)}">{"".join(merged)}</mergeCells>{options}'+
+        margin_xml+
         f'<pageSetup paperSize="9" orientation="{ "landscape" if landscape else "portrait" }" {scaling}/>{br}</worksheet>')
     style_rel='<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
     override='<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'

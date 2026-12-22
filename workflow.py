@@ -189,6 +189,7 @@ def waybill_pages(page,widths,ns,formats=None):
             else:style,kind=formats[style]
             value=cell.findtext(ns+'v')
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
+            elif cell.get('t')=='b':value='ИСТИНА' if value=='1' else 'ЛОЖЬ'
             elif kind in ('date','datetime'):
                 try:
                     seconds=int((Decimal(value)*86400).quantize(Decimal(1),rounding=ROUND_HALF_UP))
@@ -244,6 +245,7 @@ def print_grid(data,custom=False):
             style=int(cell.get('s','0'))
             value=cell.findtext(ns+'v')
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
+            elif cell.get('t')=='b':value='ИСТИНА' if value=='1' else 'ЛОЖЬ'
             elif style in (6,8):value=f'{Decimal(value):,.2f}'.replace(',',' ').replace('.',',')
             elif style==7:value=format(Decimal(value),'f').replace('.',',')
             span=spans.get(ref,1)

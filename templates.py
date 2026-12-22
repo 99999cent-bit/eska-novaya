@@ -4,7 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print,torg12,template_tags
+import movement_print,torg12,template_tags,legacy_xls
 from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
@@ -205,6 +205,9 @@ def parse(raw,schema=None,profile=None):
                 v=cell.findtext(NS+'v')
                 if t=='inlineStr':v=text(cell)
                 elif t=='s':v=strings[int(v)]
+                elif t=='b':
+                    require(v in ('0','1'),'Неверное логическое значение.')
+                    v=v=='1'
                 elif t=='n' and v is not None:
                     v=Decimal(v);require(v.is_finite())
                 if isinstance(v,str):
@@ -250,17 +253,33 @@ def parse(raw,schema=None,profile=None):
             if match:
                 first,last=map(int,match.groups())
                 if 1<=first<=last<(line or max(rows)+1):titles=(first,last)
-        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles
+        margins=None
+        pm=sheet.find(NS+'pageMargins')
+        if pm is not None:
+            margins={key:float(pm.get(key,default)) for key,default in
+                     [('left','.30'),('right','.30'),('top','.40'),('bottom','.40'),('header','.12'),('footer','.12')]}
+            require(all(math.isfinite(v) and 0<=v<10 for v in margins.values())
+                    and margins['left']+margins['right']<(11.69 if landscape else 8.27)
+                    and margins['top']+margins['bottom']<(8.27 if landscape else 11.69),
+                    'Поля печати не помещаются на лист A4.')
+        cuts=set()
+        rowbreaks=sheet.find(NS+'rowBreaks')
+        if rowbreaks is not None:
+            for br in rowbreaks.findall(NS+'brk'):
+                n=int(br.get('id'))
+                if 1<=n<max(rows) and br.get('man') in ('1','true'):cuts.add(n)
+        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts))
 
 def upload(s,c,p,kind):
     try:
         raw=b64decode(p.get('file',''),validate=True)
         if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
+        if raw.startswith(legacy_xls.SIGNATURE):raw=legacy_xls.normalize(raw)
         source,repeat,*_=parse(raw,s.journal_print.SCHEMAS.get(kind),template_tags.profile(c,kind) if kind in s.TITLES else None)
         if kind!='shipment' and waybill_keys(source):raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
         if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
-    except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
-    except Exception:raise s.Bad('Не удалось разобрать XLSX. Скачайте пример и проверьте структуру.')
+    except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLS/XLSX.')
+    except Exception:raise s.Bad('Не удалось разобрать файл Excel. Скачайте пример и проверьте структуру.')
     return raw
 
 def listing(c):
@@ -404,7 +423,7 @@ def render(s,c,d,ident=None,*,raw=None):
 
 def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None):
     """Expand one repeating row while preserving widths, styles and shifted merges."""
-    source,repeat,widths,landscape,styles,vertical,titles=parsed
+    source,repeat,widths,landscape,styles,vertical,titles,margins,cuts=parsed
     rows,merged,row=sheet_builder()
     header=(repeat or 2)-1
     header_start=header
@@ -436,5 +455,6 @@ def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None)
                     count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
                     if count>1:actual=max(actual,min(408,14*count+6-extra))
             row(actual,filled)
+    breaks=tuple(n+(len(items)-1 if repeat and n>=repeat else 0) for n in cuts)
     return styled_workbook(rows,merged,widths,header_start,title,s.workbook,landscape,
-                           column_name(len(widths)),header,styles)
+                           column_name(len(widths)),header,styles,breaks=breaks,margins=margins)
