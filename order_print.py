@@ -72,16 +72,21 @@ def order_workbook(d, client, base_workbook):
     row(12)
     hdr=len(rows)+1
     row(24,[('A','№',3,None),('B','Наименование товара',3,'F'),('G','Цена',3,None),('H','Кол-во',3,None),('I','Ед. изм.',3,None),('J','Сумма',3,None)])
+    from vat import printable_line, printable_totals
     has_discount=False
     for i,x in enumerate(d['items'],1):
         name=x['name']
         if x.get('discount'):
             has_discount=True
             name+=f' (скидка {Decimal(x["discount"])/100:g}%)'
+        _, rate, _=printable_line(d,x)
+        if rate and rate!='Без НДС':name+=' (НДС '+rate+')'
         lines=sum(max(1,math.ceil(len(line)/57)) for line in name.split('\n'))
         row(min(110,max(19,lines*13+6)),[('A',i,4,None),('B',name,5,'F'),('G',Decimal(x['price'])/100,6,None),
               ('H',Decimal(x['qty'])/1000,7,None),('I',x['unit'],4,None),('J',Decimal(x['total'])/100,6,None)])
     row(25,[('A','Итого:',9,'I'),('J',Decimal(d['total'])/100,8,None)])
+    _, tax, caption=printable_totals(d)
+    if tax is not None:row(20,[('A',caption,9,'I'),('J',Decimal(tax)/100,8,None)])
     row(10)
     row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])
     if has_discount:row(18,[('A','Итог включает скидки, указанные в строках.',10,'J')])

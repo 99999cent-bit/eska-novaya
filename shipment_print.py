@@ -1,6 +1,7 @@
 """Shipment waybill and commercial specifications. Plain, editable XLSX."""
 from decimal import Decimal
 import math
+from vat import printable_line, printable_totals
 from order_print import sheet_builder, styled_workbook, amount_in_words
 from invoice_print import describe
 
@@ -31,6 +32,8 @@ def specification_workbook(d,parties,base):
   row(min(115,max(23,14*math.ceil(len(name)/53))),[('A',i,4,None),('B',name,5,'E'),('F',x.get('sku',''),5,None),('G',dec(x['price']),6,None),
        ('H',dec(x['qty'],1000),7,None),('I',x['unit'],4,None),('J',dec(x['total']),6,None)])
  row(23,[('A','Итого:',9,'I'),('J',dec(d['total']),8,None)])
+ _, tax, caption=printable_totals(d,parties['org'])
+ if tax is not None:row(20,[('A',caption,9,'I'),('J',dec(tax),8,None)])
  row(24,[('A','Итого прописью: '+amount_in_words(d['total']),1,'J')])
  row(23,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
  return styled_workbook(rows,merges,(5,7,23,9,10,13,11,11,9,14),hdr,'Спецификация',base)
@@ -38,7 +41,7 @@ def specification_workbook(d,parties,base):
 def waybill_workbook(d,p,base):
  rows,merges,row=sheet_builder(); meta=d.get('shipping',{})
  org=dict(p['org'],name=d['organization']); payer=p['payer'];con=p['consignee']
- no_vat=org.get('invoice_vat_status')=='without'
+ sum_net,sum_tax,_=printable_totals(d,org)
  def block(name,val,code=''):
   row(min(105,max(23,13*math.ceil(len(val)/105)+8)),[('A',name,1,'C'),('D',val,0,'M'),('N',code,0,'O')])
  def parties_text(o):
@@ -58,7 +61,7 @@ def waybill_workbook(d,p,base):
  block('Основание',meta.get('basis_override') or p.get('basis') or 'не указано')
  block('Транспортная накладная',meta.get('carrier_notes',''))
  row(30,[('A','ТОВАРНАЯ НАКЛАДНАЯ',2,'H'),('I',f'№ {d["num"]:05} от {dt(d)}',1,'O')])
- if not no_vat:row(18,[('A','Режим НДС не указан: поля налога не заполнены. Проверьте накладную перед использованием.',1,'O')])
+ if sum_tax is None:row(18,[('A','Режим НДС не указан: поля налога не заполнены. Проверьте накладную перед использованием.',1,'O')])
  hdr=len(rows)+1
  headings=('№','Наименование товара','Код','Ед.','ОКЕИ','Упаковка','В месте','Мест','Брутто, кг','Кол-во (нетто)','Цена, руб.','Без НДС, руб.','Ставка НДС','НДС, руб.','Всего, руб.')
  cols='ABCDEFGHIJKLMNO'
@@ -67,13 +70,14 @@ def waybill_workbook(d,p,base):
  for i,x in enumerate(d['items'],1):
   mq=lambda k:dec(x[k],1000) if x.get(k) is not None else None
   name=x['name']+(f' (скидка {dec(x["discount"]):g}%)' if x.get('discount') else '')
+  net,rate,tax=printable_line(d,x,org)
   v=[i,name,x.get('sku',''),x['unit'],x.get('okei') or UNIT_CODES.get(x['unit'].strip('. ').casefold(),''),x.get('package',''),mq('per_package'),mq('packages'),
-     mq('gross_mass'),dec(x['qty'],1000),dec(x['price']),dec(x['total']) if no_vat else None,'Без НДС' if no_vat else '',0 if no_vat else None,dec(x['total'])]
+     mq('gross_mass'),dec(x['qty'],1000),dec(x['price']),dec(net) if net is not None else None,rate,dec(tax) if tax is not None else None,dec(x['total'])]
   styles=[4,5,5,4,4,4,7,7,7,7,6,6,4,6,6]
   row(min(105,max(22,14*math.ceil(len(name)/46))),[(col,y,st,None) for col,y,st in zip(cols,v,styles)])
  def summed(key):
   return dec(sum(x[key] for x in d['items']),1000) if d['items'] and all(x.get(key) is not None for x in d['items']) else None
- row(23,[('A','Всего по накладной:',9,'G'),('H',summed('packages'),7,None),('I',summed('gross_mass'),7,None),('J',summed('qty') if len({x['unit'] for x in d['items']})==1 else None,7,None),('K','—',4,None),('L',dec(d['total']) if no_vat else None,8,None),('M','—',4,None),('N',0 if no_vat else None,8,None),('O',dec(d['total']),8,None)])
+ row(23,[('A','Всего по накладной:',9,'G'),('H',summed('packages'),7,None),('I',summed('gross_mass'),7,None),('J',summed('qty') if len({x['unit'] for x in d['items']})==1 else None,7,None),('K','—',4,None),('L',dec(sum_net) if sum_net is not None else None,8,None),('M','—',4,None),('N',dec(sum_tax) if sum_tax is not None else None,8,None),('O',dec(d['total']),8,None)])
  block('Приложения',meta.get('attachments',''))
  row(23,[('A',f'Количество строк: {len(d["items"])}. Всего отпущено на сумму: '+amount_in_words(d['total']),1,'O')])
  row(10)

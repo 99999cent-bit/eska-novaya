@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
 from shipment_print import SHIPMENT_FIELDS, waybill_workbook, specification_workbook
+from vat import MODES, RATES, KINDS as VAT_KINDS, vat_mode, line_amount
 ROOT=Path(__file__).resolve().parent
 TITLES={'order':'Заказ покупателя','invoice':'Счёт покупателю','shipment':'Отгрузка','return':'Возврат покупателя','payment':'Входящий платёж','receipt':'Оприходование'}
 CHILD={'order':{'invoice','shipment','payment'},'invoice':{'shipment','payment'},'shipment':{'return','payment'}}
@@ -173,6 +174,14 @@ def make(c,p):
  if kind=='shipment' and basis and not basis['posted']:raise Bad('Сначала проведите основание.')
  if kind=='return' and (not basis or not basis['posted']):raise Bad('Создайте возврат из проведённой отгрузки.')
  if kind=='payment' and not basis:raise Bad('Создайте оплату из заказа, счёта или отгрузки.')
+ saved_parent_org=((basis or {}).get('invoice_snapshot') or (basis or {}).get('shipment_snapshot') or {}).get('org',{})
+ saved_old_org=((old or {}).get('invoice_snapshot') or (old or {}).get('shipment_snapshot') or {}).get('org',{})
+ default_mode=vat_mode(old,saved_old_org) if old else vat_mode(basis,saved_parent_org) if basis else h.get('vat_default', (h.get('requisites',{}).get('invoice_vat_status') or '') if org==h['organization'] else '')
+ mode=p.get('vat_mode',default_mode) if kind in VAT_KINDS else ''
+ if mode not in MODES:raise Bad('Укажите допустимый режим НДС.')
+ inherited_mode=vat_mode(basis,saved_parent_org) if basis else ''
+ tax_locked=kind=='return' or (kind=='shipment' and bool(inherited_mode))
+ if tax_locked and mode!=inherited_mode:raise Bad('Режим НДС должен совпадать с основанием.')
  lines=[]; total=0
  if kind=='payment':
   total=positive(p.get('amount',''),100,zero=False)
@@ -188,14 +197,37 @@ def make(c,p):
    pid=parse_id(a.get('product','')); pr=c.execute('select * from catalog where id=?',(pid,)).fetchone()
    if not pr:raise Bad('Позиция не найдена в каталоге.')
    qty=positive(a.get('qty',''),1000,zero=False); price=positive(a.get('price',''),100); disc=positive(a.get('discount',0),100,10000)
-   line=int((Decimal(qty*price*(10000-disc))/10000000).quantize(1,rounding=ROUND_HALF_UP));total+=line
+   rate=a.get('vat_rate','')
+   if rate not in (*RATES,''):raise Bad('Неизвестная ставка НДС.')
+   if mode in ('added','included'):
+    if not rate:raise Bad('Выберите ставку НДС в каждой позиции (0% и «Без НДС» различаются).')
+   else:rate=''
+   net,vat,line=line_amount(qty,price,disc,mode,rate)
+   total+=line
+   if total>10**15:raise Bad('Итоговая сумма документа слишком велика.')
    rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
    lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
+   if kind in VAT_KINDS:lines[-1].update(vat_rate=rate,net=net,vat=vat)
+   if tax_locked and (kind=='return' or mode in ('added','included')) and not any((old_line['product'],old_line['price'],old_line['discount'],old_line.get('vat_rate',''))==(pid,price,disc,rate) for old_line in basis['items']):
+    raise Bad('Цена, скидка и ставка НДС должны совпадать со строкой основания.')
    if kind=='shipment':
     z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
     for key in ('per_package','packages','gross_mass'):
      z[key]=None if a.get(key) in (None,'') else positive(a[key],1000)
 
+  if tax_locked and (kind=='return' or mode in ('added','included')) and posted and status!='cancel':
+   def terms_qty(items):
+    counts={}
+    for x in items:
+     key=(x['product'],x['price'],x['discount'],x.get('vat_rate',''))
+     counts[key]=counts.get(key,0)+x['qty']
+    return counts
+   cap=terms_qty(basis['items']); used={}
+   for x in descendants(c,basis['id']):
+    if x['kind']==kind and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
+     for key,n in terms_qty(x['items']).items():used[key]=used.get(key,0)+n
+   if any(n+used.get(key,0)>cap.get(key,0) for key,n in terms_qty(lines).items()):
+    raise Bad('Количество по цене, скидке и ставке НДС превышает остаток по основанию.')
   if basis and kind in {'shipment','return'} and posted and status!='cancel':
    chain=ancestors(c,basis) if kind=='shipment' else basis; limit=quantities(chain['items']); already={}
    for x in descendants(c,chain['id']):
@@ -209,7 +241,8 @@ def make(c,p):
       for pid,q in quantities(x['items']).items():already_invoice[pid]=already_invoice.get(pid,0)+q
     if any(q+already_invoice.get(pid,0)>cap.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает остаток по счёту.')
  if has_child:
-  def contract_signature(ls):return [tuple(x[k] for k in ('product','qty','price','discount')) for x in ls]
+  def contract_signature(ls):return [tuple(x.get(k,'') for k in ('product','qty','price','discount','vat_rate')) for x in ls]
+  if mode!=default_mode:raise Bad('Режим НДС основания со связанными документами менять нельзя.')
   if (client,org,wh,status,posted,contract_signature(lines))!=(old['client'],old['organization'],old['warehouse'],old['status'],old['posted'],contract_signature(old['items'])):
    raise Bad('У заказа уже есть связанные документы. Можно менять резерв, даты, адрес и комментарий, но не стороны, склад, статус или позиции.')
   lines=[dict(before,reserve_qty=after['reserve_qty']) for before,after in zip(old['items'],lines)]
@@ -226,6 +259,7 @@ def make(c,p):
   c.execute('insert into seq values(?,1) on conflict(kind) do update set n=n+1',(kind,))
   num=c.execute('select n from seq where kind=?',(kind,)).fetchone()[0]
  body=dict(date=date,due=due,status=status,posted=posted,reserve=kind=='order' and p.get('reserve') is True,comment=txt(p,'comment',3000),address=txt(p,'address',450),items=lines)
+ if kind in VAT_KINDS:body['vat_mode']=mode
  if kind=='invoice':
   v=p.get('consignee',old.get('consignee') if old else None)
   consignee=parse_id(v) if v else None
@@ -279,6 +313,13 @@ def export_rows(c,d):
  r=[[TITLES[d['kind']],f"{d['num']:05}",d['date'].replace('T',' ')],['Организация',d['organization']],['Контрагент',client[0] if client else ''],['Склад',d['warehouse']],['Адрес доставки',d['address']],['Комментарий',d['comment']],[],['Наименование','Артикул','Ед.','Количество','Цена, ₽','Скидка, %','Сумма, ₽']]
  r.extend([[x['name'],x['sku'],x['unit'],x['qty']/1000,x['price']/100,x['discount']/100,x['total']/100] for x in d['items']])
  r.extend([[],['Итого',d['total']/100]])
+ if d.get('vat_mode'):
+  from vat import printable_line, printable_totals
+  net,vat,label=printable_totals(d)
+  if vat is not None:
+   r.extend([['Без НДС, ₽',net/100],[label,vat/100],[],['№ строки','Ставка НДС','Без НДС, ₽','НДС, ₽','Всего, ₽']])
+   for i,x in enumerate(d['items'],1):
+    a,b,t=printable_line(d,x); r.append([i,b,a/100,t/100,x['total']/100])
  return r
 def order_export(c,d):
  from order_print import order_workbook
@@ -359,6 +400,9 @@ def main():
         else:
          oldh=settings(c)
          if oldh['organization']==r['organization']:r['requisites']=oldh.get('requisites',{})
+        selected=p.get('vat_default',oldh.get('vat_default','') if not isinstance(kv,dict) and oldh['organization']==r['organization'] else r.get('requisites',{}).get('invoice_vat_status',''))
+        if selected not in MODES:raise Bad('Неизвестный режим НДС по умолчанию.')
+        r['vat_default']=selected
         if not r['allow_negative'] and min(stock(c).values(),default=0)<0:raise Bad('Сначала исправьте отрицательные остатки.')
         c.execute('update app_settings set body=? where single=1',(dump(r),))
        else:return self.result({'error':'Не найдено.'},404)

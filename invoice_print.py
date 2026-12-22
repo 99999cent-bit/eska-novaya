@@ -1,6 +1,7 @@
 """Editable XLSX invoice presentation with an explicit tax treatment."""
 from decimal import Decimal
 import math
+from vat import printable_line, printable_totals
 from order_print import amount_in_words, sheet_builder, styled_workbook
 
 ORG_FIELDS=(('inn','ИНН',(10,12)),('kpp','КПП',(9,)),('legal_address','Юридический адрес',()),('bank_name','Банк',()),('bank_bik','БИК',(9,)),('bank_corr','Корр. счёт',(20,)),('bank_account','Расчётный счёт',(20,)),('director','Руководитель',()),('accountant','Главный бухгалтер',()))
@@ -43,12 +44,15 @@ def invoice_workbook(d, parties, base_workbook):
     for i,x in enumerate(d['items'],1):
         name=x['name']
         if x.get('discount'):name+=f' (скидка {Decimal(x["discount"])/100:g}%)'
+        _, rate, _=printable_line(d,x,org)
+        if rate and rate!='Без НДС':name+=' (НДС '+rate+')'
         lines=sum(max(1,math.ceil(len(t)/57)) for t in name.split('\n'))
         row(min(110,max(19,lines*13+6)),[('A',i,4,None),('B',name,5,'F'),('G',Decimal(x['price'])/100,6,None),
               ('H',Decimal(x['qty'])/1000,7,None),('I',x['unit'],4,None),('J',Decimal(x['total'])/100,6,None)])
     row(24,[('A','Итого:',9,'I'),('J',Decimal(d['total'])/100,8,None)])
-    if org.get('invoice_vat_status')=='without':
-        row(21,[('A','НДС: без НДС',9,'I'),('J',Decimal(0),8,None)])
+    _, tax, caption=printable_totals(d,org)
+    if tax is not None:
+        row(21,[('A','НДС: без НДС' if caption=='Без НДС' else caption,9,'I'),('J',Decimal(tax)/100,8,None)])
     else:row(22,[('A','Режим НДС не указан. Проверьте сумму до передачи счёта.',1,'J')])
     row(10)
     row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])

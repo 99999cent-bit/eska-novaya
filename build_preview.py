@@ -31,7 +31,7 @@ def build(dest):
  data=json.dumps(model(),ensure_ascii=False,separators=(',',':')).replace('<','\\u003c')
  css=(ROOT/'web/app.css').read_text() + '\n#demo-banner{margin:0;padding:10px var(--pad);background:#fff3ce;color:#574003;border-bottom:1px solid #e8d99a;line-height:1.45}@media print{#demo-banner{display:none}}'
  js=(ROOT/'web/app.js').read_text()
- js=js.replace('fetch(', 'demoFetch(').replace("if(['http:','https:'].includes(location.protocol)){","{").replace('Тестовая версия · отдельная база','Демо 0.5-dev · только просмотр')
+ js=js.replace('fetch(', 'demoFetch(').replace("if(['http:','https:'].includes(location.protocol)){","{").replace('Тестовая версия · отдельная база','Демо 0.6-dev · только просмотр')
  js=js.replace('''href="/api/docs/'+d.id+'/xlsx" download''',
                '''href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'+DEMO.xlsx[d.id]+'" download="eska-data.xlsx"''')
  js=js.replace('''href="/api/docs/'+d.id+'/order-xlsx" download''',
@@ -72,7 +72,7 @@ async function demoFetch(path,opts={}){
 }
 """
  html=(ROOT/'web/index.html').read_text().replace('<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>','<style>'+css+'</style>')
- html=html.replace('<body>','<body><p id="demo-banner"><strong>ESKA Новая 0.5-dev · демонстрация.</strong> Данные вымышлены. Можно открыть документы и посмотреть их связи, остатки и настройки. Изменения не сохраняются.</p>')
+ html=html.replace('<body>','<body><p id="demo-banner"><strong>ESKA Новая 0.6-dev · демонстрация.</strong> Данные вымышлены. Можно открыть документы и посмотреть их связи, остатки и настройки. Изменения не сохраняются.</p>')
  html=html.replace('</body>','<script>\nconst DEMO='+data+';\n'+api+'\n'+js+'\n</script></body>')
  dest.parent.mkdir(parents=True,exist_ok=True)
  dest.write_text(html)

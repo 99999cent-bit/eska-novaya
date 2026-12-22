@@ -29,7 +29,31 @@ const dirty=()=>!!draft&&snapshot!==JSON.stringify(draft);
 const guard=()=>!dirty()||confirm('Есть несохранённые изменения. Закрыть без сохранения?');
 const v=(p)=>p?p.replace(',','.'):p;
 const cents=x=>Math.round(Number(v(String(x||0)))*100);
-const line=x=>Math.round(Math.round(Number(v(String(x.qty||0)))*1000)*cents(x.price)*(10000-cents(x.discount))/10000000);
+const vatModes=[['','Не указан'],['without','Без НДС'],['included','НДС в цене'],['added','НДС сверх цены']];
+const vatRates=[['','Выберите ставку'],['without','Без НДС'],...['0','5','7','10','20','22'].map(x=>[x,x+'%'])];
+const vatKinds=['order','invoice','shipment','return'];
+const rounded=(num,den)=>(2n*num+den)/(2n*den);
+const lineBase=x=>{
+ const a=[Math.round(Number(v(String(x.qty||0)))*1000),cents(x.price),10000-cents(x.discount)];
+ return a.every(n=>Number.isSafeInteger(n)&&n>=0)?rounded(BigInt(a[0])*BigInt(a[1])*BigInt(a[2]),10000000n):0n;
+};
+const line=x=>{
+ const base=lineBase(x), rate=Number(x.vat_rate);
+ return Number(base+(draft?.vat_mode==='added'&&Number.isInteger(rate)&&rate>0?rounded(base*BigInt(rate),100n):0n));
+};
+const savedVat=d=>d.vat_mode??((d.invoice_snapshot?.org||d.shipment_snapshot?.org)?.invoice_vat_status==='without'?'without':'');
+const taxSummary=()=>{
+ if(!vatKinds.includes(draft.kind))return '';
+ const m=draft.vat_mode;
+ if(m==='without')return 'Без НДС';
+ if(!m)return 'Режим НДС не указан';
+ if(draft.items.some(x=>!x.vat_rate))return 'Укажите ставку НДС в каждой строке';
+ const total=draft.items.reduce((z,x)=>{
+  const r=x.vat_rate==='without'?0n:BigInt(x.vat_rate);
+  return z+rounded(lineBase(x)*r,m==='included'?100n+r:100n);
+ },0n);
+ return 'В том числе НДС: '+money(Number(total))+' ₽';
+};
 const calc=()=>draft.kind==='payment'?cents(draft.amount):draft.items.reduce((s,x)=>s+line(x),0);
 async function api(url,body){
  const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
@@ -48,19 +72,22 @@ function go(s,g){
 }
 function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
  const used={};
+ const byTerms=p&&(kind==='return'||['added','included'].includes(savedVat(p)));
+ const lineKey=i=>byTerms?[i.product,i.price,i.discount,i.vat_rate||''].join(':'):i.product;
  if(p&&['shipment','return'].includes(kind)){
   const all=db.docs, root=x=>{while(x.parent){const n=all.find(d=>d.id===x.parent);if(!n)break;x=n;}return x.id;};
-  for(const x of all.filter(x=>x.kind===kind&&x.posted&&x.status!=='cancel'&&(kind==='return'?x.parent===p.id:root(x)===root(p))))for(const i of x.items)used[i.product]=(used[i.product]||0)+i.qty;
+  for(const x of all.filter(x=>x.kind===kind&&x.posted&&x.status!=='cancel'&&(kind==='return'?x.parent===p.id:root(x)===root(p))))for(const i of x.items)used[lineKey(i)]=(used[lineKey(i)]||0)+i.qty;
  }
  const source=p?.items||[], items=source.map(i=>{
-   const rest=used[i.product]||0, val=Math.max(0,i.qty-rest);used[i.product]=Math.max(0,rest-i.qty);
-   return {product:i.product,qty:String(val/1000),price:String(i.price/100),discount:String(i.discount/100),name:catalog.get(i.product)?.name||i.name};
+   const key=lineKey(i),rest=used[key]||0, val=Math.max(0,i.qty-rest);used[key]=Math.max(0,rest-i.qty);
+   return {product:i.product,qty:String(val/1000),price:String(i.price/100),discount:String(i.discount/100),name:catalog.get(i.product)?.name||i.name,vat_rate:i.vat_rate||''};
  }).filter(x=>Number(x.qty)>0);
  return {kind,parent:p?.id||null,client:p?.client||'',organization:p?.organization||db.settings.organization,warehouse:p?.warehouse||db.settings.warehouse,
+   vat_mode:vatKinds.includes(kind)?(p?savedVat(p):db.settings.vat_default??db.settings.requisites?.invoice_vat_status??''):'',
    comment:p?.comment||'',address:p?.address||'',date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
    amount:kind==='payment'&&p?(Math.max(0,p.total-p.paid)/100).toFixed(2):''};
 }
-function fromSaved(d){return {...d,client:d.client||'',amount:d.kind==='payment'?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
+function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amount:d.kind==='payment'?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
 async function openDoc(id){
  if(!guard())return;
  const rec=await api('/api/docs/'+Number(id));
@@ -111,7 +138,7 @@ function applyPicker(){
  if(!increments.length){$('#pick-meta').textContent='Укажите количество хотя бы у одного товара.';return;}
  const items=draft.items.map(x=>({...x}));
  for(const [x,n] of increments){
-  const old=items.find(r=>Number(r.product)===x.id&&cents(r.price)===x.price&&cents(r.discount)===0);
+  const old=items.find(r=>Number(r.product)===x.id&&cents(r.price)===x.price&&cents(r.discount)===0&&!r.vat_rate);
   const sum=n+(old?Math.round(Number(old.qty)*1000):0);
   if(sum>1e11){$('#pick-meta').textContent='Количество в строке слишком большое.';return;}
   if(old)old.qty=String(sum/1000);
@@ -132,11 +159,11 @@ pickBox.addEventListener('click',e=>{
 function lines(){
  const prs=[['','Выберите товар'],...db.catalog.map(t=>[t.id,(t.sku?t.sku+' · ':'')+t.name])];
  if(draft.kind==='payment')return '<div class="fields">'+label('Сумма, ₽',inField('amount','number','min="0.01" step="0.01"'))+'</div>';
- const perLine=draft.kind==='order'&&db.settings.line_reserve, pickable=draft.kind!=='return';
- return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th><th class="money">Сумма</th><th></th></tr></thead><tbody>'+
+ const perLine=draft.kind==='order'&&db.settings.line_reserve, pickable=draft.kind!=='return', vat=['added','included'].includes(draft.vat_mode);
+ return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
  draft.items.map((x,i)=>'<tr data-line="'+i+'"><td>'+(i+1)+'</td><td><select aria-label="Товар '+(i+1)+'" data-p="product">'+opt(prs,x.product)+'</select></td><td><input data-p="qty" type="number" step="0.001" min="0.001" aria-label="Количество '+(i+1)+'" value="'+esc(x.qty)+'"></td>'+
  (perLine?'<td><input aria-label="Резерв позиции '+(i+1)+'" type="number" min="0" step="0.001" data-p="reserve_qty" '+(draft.reserve?'disabled':'')+' value="'+esc(draft.reserve?x.qty:x.reserve_qty||'0')+'"></td>':'')+
- '<td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.unit||'—')+'</td><td><input type="number" step="0.01" min="0" aria-label="Цена '+(i+1)+'" data-p="price" value="'+esc(x.price)+'"></td><td><input data-p="discount" type="number" min="0" max="100" step="0.01" aria-label="Скидка '+(i+1)+'" value="'+esc(x.discount)+'"></td><td class="money" data-line-sum="'+i+'">'+money(line(x))+'</td><td>'+btn('del','×','','aria-label="Убрать позицию '+(i+1)+'"')+'</td></tr>').join('')+
+ '<td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.unit||'—')+'</td><td><input type="number" step="0.01" min="0" aria-label="Цена '+(i+1)+'" data-p="price" value="'+esc(x.price)+'"></td><td><input data-p="discount" type="number" min="0" max="100" step="0.01" aria-label="Скидка '+(i+1)+'" value="'+esc(x.discount)+'"></td>'+(vat?'<td><select aria-label="Ставка НДС '+(i+1)+'" data-p="vat_rate">'+opt(vatRates,x.vat_rate)+'</select></td>':'')+'<td class="money" data-line-sum="'+i+'">'+money(line(x))+'</td><td>'+btn('del','×','','aria-label="Убрать позицию '+(i+1)+'"')+'</td></tr>').join('')+
  '</tbody></table>'+(draft.items.length?'':'<p class="empty">Добавьте позиции из каталога</p>')+'</div>';
 }
 function linked(){
@@ -157,11 +184,11 @@ function doc(){
  const d=draft,k=d.kind,title=db.titles[k], can=(db.child[k]||[]);
  document.title=title+' · ESKA Новая';
  const children=can.map(t=>btn('child',esc(db.titles[t]),'','data-kind="'+t+'" '+(!d.id||d.status==='cancel'?'disabled':''))).join('');
- const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download>Заказ · Excel</a>':'';
- const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download>Счёт на оплату · Excel</a>':'';
+ const orderPrint=k==='order'?'<a class="btn" href="/api/docs/'+d.id+'/order-xlsx" download data-saved-export>Заказ · Excel</a>':'';
+ const invoicePrint=k==='invoice'?'<a class="btn" href="/api/docs/'+d.id+'/invoice-xlsx" download data-saved-export>Счёт на оплату · Excel</a>':'';
  const specPrint=['order','invoice'].includes(k)?'<a class="btn" href="/api/docs/'+d.id+'/spec-xlsx" download data-saved-export>Спецификация · Excel</a>':'';
  const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a>':'';
- const printMenu=orderPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const printMenu=orderPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -169,6 +196,7 @@ function doc(){
  '<div class="fields">'+label('<span class="req">*</span> Организация',inField('organization','text',d.parent?'readonly':''))+
  label('Склад',inField('warehouse','text',d.parent?'readonly':''))+
  label('Адрес доставки',inField('address'))+
+ (vatKinds.includes(k)?label('Режим НДС','<select aria-label="Режим НДС" data-key="vat_mode" '+((k==='return'||k==='shipment'&&d.parent&&savedVat(db.docs.find(x=>x.id===d.parent)||{}))?'disabled':'')+'>'+opt(vatModes,d.vat_mode)+'</select>'):'')+
  (k==='receipt'?'':label('<span class="req">*</span> Контрагент','<select data-key="client" aria-label="Контрагент" '+(d.parent?'disabled':'')+'>'+opt([['','Выберите контрагента'],...db.clients.map(x=>[x.id,x.name])],d.client)+'</select>'))+
  (k==='invoice'?label('Грузополучатель','<select data-key="consignee" aria-label="Грузополучатель">'+opt([['','Совпадает с плательщиком'],...db.clients.map(x=>[x.id,x.name])],d.consignee)+'</select>'):'')+
  (k==='order'?label('План. дата отгрузки',inField('due','date')):'')+
@@ -178,12 +206,12 @@ function doc(){
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',k==='payment'?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+'</div>'+
  (detail==='items'?lines():linked())+
- '<div class="totals">Общая стоимость <output id="total">'+money(calc())+' ₽</output></div>';
+ '<div class="totals">Общая стоимость <output id="total">'+money(calc())+' ₽</output> <span id="tax-summary" class="muted">'+esc(taxSummary())+'</span></div>';
 }
 function invoiceReqStatus(d){
  const current=d.organization===db.settings.organization?db.settings.requisites||{}:{}, org=d.invoice_snapshot?.org||current;
  const missing=[['inn','ИНН'],['bank_name','банк'],['bank_bik','БИК'],['bank_account','расчётный счёт']].filter(([key])=>!org[key]).map(([,label])=>label);
- if(org.invoice_vat_status!=='without')missing.push('режим НДС');
+ if(!d.vat_mode)missing.push('режим НДС');
  const general=missing.length?'Не заполнены: '+missing.join(', ')+'. Проверьте раздел «Моя компания → Настройки компании».':'Реквизиты для бланка заполнены.';
  return '<p class="info">'+esc(general)+(d.id&&d.invoice_snapshot?' Счёт использует сохранённые реквизиты.':d.id?' Старый счёт без сохранённых реквизитов: Excel использует текущие карточки.':'')+(d.id?' '+btn('refresh-invoice-req','Обновить реквизиты из карточек'):'')+'</p>';
 }
@@ -200,7 +228,7 @@ function directory(){
 }
 function settings(){
  const h=db.settings;
- return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для счета<select name="req_invoice_vat_status">'+opt([['','Не указан'],['without','Без НДС']],h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Расчёт НДС по ставкам пока не реализован. Не указывайте «Без НДС», если этот режим к вам не относится.</p><button class="primary">Сохранить настройки</button></form>';
+ return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для новых продаж<select name="vat_default">'+opt(vatModes,h.vat_default??h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Ставка выбирается отдельно в каждой строке. Старые документы не пересчитываются.</p><button class="primary">Сохранить настройки</button></form>';
 }
 function render(){
  header();
@@ -213,6 +241,7 @@ function onInput(e){
  if(key){
   const previousClientAddress=key==='client'?db.clients.find(x=>x.id===Number(draft.client))?.address:'';
   draft[key]=t.type==='checkbox'?t.checked:t.value;
+  if(key==='vat_mode'){render();$('[data-key=vat_mode]').focus();return;}
   if(key==='reserve'){render();$('[data-key=reserve]').focus();return;}
   if(key==='client'&&(!draft.address||draft.address===previousClientAddress))draft.address=db.clients.find(x=>x.id===Number(t.value))?.address||'';
   if(key==='client'&&$('input[data-key="address"]'))$('input[data-key="address"]').value=draft.address;
@@ -221,12 +250,13 @@ function onInput(e){
   item[prop]=t.value;
   if(prop==='product'){
    const p=db.catalog.find(x=>x.id===Number(t.value));
-   if(p)item.price=String(p.price/100);
+   if(p){item.price=String(p.price/100);item.vat_rate='';}
    render();return;
   }
   const cell=$('[data-line-sum="'+i+'"]');if(cell)cell.textContent=money(line(item));
  }
  const total=$('#total');if(total)total.textContent=money(calc())+' ₽';
+ const tax=$('#tax-summary');if(tax)tax.textContent=taxSummary();
 }
 main.addEventListener('input',onInput);
 main.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='quick-search'){query=e.target.value.trim();render();}});
