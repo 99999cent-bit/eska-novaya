@@ -169,3 +169,8 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .printed-code i{position:absolute;height:100%;top:0;background:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
  #paper .label-code-text{font:8pt monospace;letter-spacing:.1pt}
 }
+
+.inventory-table input[type=number]{width:105px;max-width:100%}
+.inventory-sku{display:block;font-size:11px;margin-top:3px}
+#inv-product{max-width:min(100%,390px)}
+#inv-search{width:min(100%,340px)}

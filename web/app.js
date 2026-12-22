@@ -8,7 +8,7 @@ const date=v=>v?String(v).split('T')[0].split('-').reverse().join('.')+(String(v
 const statuses={new:'Новый',confirmed:'Подтверждён',assembled:'Собран',shipped:'Отгружен',delivered:'Доставлен',returned:'Возврат',cancel:'Отменён'};
 const groups={
  'Продажи':[['order','Заказы покупателей'],['invoice','Счета покупателям'],['shipment','Отгрузки'],['return','Возвраты покупателей']],
- 'Товары':[['catalog','Товары и услуги']], 'CRM':[['clients','Контрагенты'],['contracts','Договоры'],['tasks','Задачи']], 'Склад':[['receipt','Оприходования'],['writeoff','Списания'],['transfer','Перемещения'],['stock','Остатки'],['turnover','Обороты']],
+ 'Товары':[['catalog','Товары и услуги']], 'CRM':[['clients','Контрагенты'],['contracts','Договоры'],['tasks','Задачи']], 'Склад':[['receipt','Оприходования'],['writeoff','Списания'],['transfer','Перемещения'],['inventory','Инвентаризации'],['stock','Остатки'],['turnover','Обороты']],
  'Закупки':[['purchase','Заказы поставщикам'],['supplier_invoice','Счета поставщиков'],['accept','Приёмки'],['supplier_return','Возвраты поставщикам']],
  'Деньги':[['payment','Платежи'],['outgoing','Исходящие платежи'],['cash','Движение денежных средств'],['balances','Взаиморасчёты']], 'Моя компания':[['settings','Настройки компании'],['layouts','Печатные формы']]
 };
@@ -26,7 +26,7 @@ const label=(t,child,wide=false)=>'<label class="'+(wide?'span':'')+'"><span>'+t
 const notice=t=>{toast.textContent=t;toast.hidden=false;clearTimeout(notice.timer);notice.timer=setTimeout(()=>toast.hidden=true,3200);};
 const clientName=id=>db.clients.find(x=>x.id===id)?.name||'—';
 const dayNow=()=>{const t=new Date();return new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,16);};
-const dirty=()=>!!draft&&snapshot!==JSON.stringify(draft);
+const dirty=()=>!!draft&&snapshot!==JSON.stringify(draft)||inventoryDirty();
 const guard=()=>!dirty()||confirm('Есть несохранённые изменения. Закрыть без сохранения?');
 const v=(p)=>p?p.replace(',','.'):p;
 const cents=x=>Math.round(Number(v(String(x||0)))*100);
@@ -68,6 +68,7 @@ function header(){
 }
 function go(s,g){
  if(!guard())return;
+ inventoryReset();
  if(s!=='layouts'){journalOrigin=null;layoutOrigin=null}
  if(s!==section){pageIndex=0;query='';criteria={};filtersOn=false;sortKey='date';sign=-1;selection.clear()}draft=null;err='';
  section=s;active=g||Object.keys(groups).find(k=>groups[k].some(x=>x[0]===s))||active;render();
@@ -108,6 +109,7 @@ function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
 function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amount:isPayment(d.kind)?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass','net_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
 async function openDoc(id){
  if(!guard())return;
+ inventoryReset();
  const rec=await api('/api/docs/'+Number(id));
  if(rec.kind!==section){criteria={};filtersOn=false;query='';selection.clear();sortKey='date';sign=-1}
  openedPage=section;section=rec.kind;
@@ -434,7 +436,7 @@ function stockPage(){
   if(!k||!d.posted||d.status==='cancel'||d.warehouse!==store&&d.target!==store)continue;
   for(const i of d.items)movements.push([date(d.date),openButton(d,db.titles[d.kind]+' № '+pad(d.num)),esc(i.name),qty((d.target===store?1:k)*i.qty),esc(i.unit)]);
  }
- return '<div class="bar"><h1>'+(section==='stock'?'Остатки':'Обороты')+'</h1><label>Склад <select id="stock-store">'+opt(stores,store)+'</select></label></div>'+(section==='stock'?simpleTable(['Наименование','Артикул','Ед.','Остаток','Резерв','Доступно'],catalog.map(x=>[esc(x.name),esc(x.sku),esc(x.unit),qty(x.on_hand),qty(x.reserved),qty(x.available)])):simpleTable(['Дата','Документ','Товар','Изменение','Ед.'],movements));
+ return '<div class="bar"><h1>'+(section==='stock'?'Остатки':'Обороты')+'</h1><label>Склад <select id="stock-store">'+opt(stores,store)+'</select></label>'+(section==='stock'&&db.inventory?btn('inv-stock','Инвентаризация склада'):'')+'</div>'+(section==='stock'?simpleTable(['Наименование','Артикул','Ед.','Остаток','Резерв','Доступно'],catalog.map(x=>[esc(x.name),esc(x.sku),esc(x.unit),qty(x.on_hand),qty(x.reserved),qty(x.available)])):simpleTable(['Дата','Документ','Товар','Изменение','Ед.'],movements));
 }
 async function ensureSaved(){
  if(!draft.id||dirty()){
@@ -826,6 +828,7 @@ function printGrid(grid,type){
 
 function doc(){
  const d=draft,k=d.kind,title=db.titles[k], can=(db.child[k]||[]);
+ if(d.inventoryOrigin)return inventoryMovement(d);
  document.title=title+' · ESKA Новая';
  const deal=dealFor(d), allowDeal=['order','invoice'].includes(k);
  const dealAction=allowDeal&&!deal?btn('deal','Договор поставки','',''+(d.status==='cancel'?'disabled':'')):'';
@@ -1007,13 +1010,177 @@ function settings(){
  const h=db.settings;
  return '<h1>Настройки компании</h1><p class="info">В этой сборке реализованы только перечисленные настройки. Старые базы ESKA не используются.</p><form class="formbox" id="settings"><label>Название организации<input required name="organization" value="'+esc(h.organization)+'"></label><label>Основной склад<input required name="warehouse" value="'+esc(h.warehouse)+'"></label><label><span><input type="checkbox" name="allow_negative" '+(h.allow_negative?'checked':'')+'> Разрешить отрицательные остатки</span></label><label><span><input type="checkbox" name="protect_reserve" '+(h.protect_reserve?'checked':'')+'> Запретить отгрузку резервов других заказов</span></label><label><span><input type="checkbox" name="line_reserve" '+(h.line_reserve?'checked':'')+'> Резерв на отдельные позиции</span></label><h2>Реквизиты для счёта</h2>'+reqFields(companyReq,h.requisites,'req_')+'<label>Режим НДС для новых продаж<select name="vat_default">'+opt(vatModes,h.vat_default??h.requisites?.invoice_vat_status)+'</select></label><p class="muted">Ставка выбирается отдельно в каждой строке. Старые документы не пересчитываются.</p><button class="primary">Сохранить настройки</button></form>';
 }
+let invEdit=null,invBase='',invPool=[],invQuery='',invRowQuery='',invRecount=false;
+const inventoryStates={draft:'Черновик',applied:'Проведена',reversed:'Сторнирована'};
+function inventoryDirty(){return !!invEdit&&JSON.stringify(invEdit)!==invBase}
+function inventoryReset(){invEdit=null;invBase='';invPool=[];invQuery='';invRowQuery='';invRecount=false}
+function inventoryWarehouses(){
+ return opts([db.settings.warehouse,...Object.keys(db.balances||{}),...db.docs.flatMap(d=>[d.warehouse,d.target])]);
+}
+function fromCount(d){
+ return {...d,rows:d.rows.map(x=>({...x,actual:x.actual===null?'':String(x.actual/1000)}))};
+}
+function inventorySet(d){invEdit=fromCount(d);invBase=JSON.stringify(invEdit);invRecount=false}
+async function inventoryOpen(id){
+ if(!guard())return;
+ draft=null;section='inventory';active='Склад';inventoryReset();
+ inventorySet(await api('/api/inventory/'+id));
+ if(invEdit.state==='draft'){
+  invPool=(await api('/api/inventory-snapshot',{warehouse:invEdit.warehouse})).rows;
+ }
+ err='';render();
+}
+async function inventoryNew(){
+ inventoryReset();
+ const wh=currentStore||db.settings.warehouse;
+ const warehouseList=inventoryWarehouses().map(([k])=>k);
+ invEdit={warehouse:warehouseList.includes(wh)?wh:db.settings.warehouse,comment:'',rows:[],state:'draft',events:[],movements:[]};
+ invPool=(await api('/api/inventory-snapshot',{warehouse:invEdit.warehouse})).rows;
+ invBase=JSON.stringify(invEdit);err='';render();
+}
+function inventoryList(){
+ const list=(db.inventory||[]).filter(x=>contains([pad(x.id),x.warehouse,x.comment].join(' '),invQuery));
+ return '<div class="bar"><h1>Инвентаризации</h1>'+btn('inv-new','+ Инвентаризация','primary')+
+ '<input id="inv-search" placeholder="Поиск по номеру, складу, комментарию" aria-label="Поиск инвентаризации" value="'+esc(invQuery)+'">'+btn('inv-search','Найти')+'</div>'+
+ simpleTable(['Номер','Дата','Склад','Позиций','Состояние','Комментарий'],list.map(x=>[btn('inv-open',pad(x.id),'plain','data-id="'+x.id+'"'),date(x.date),esc(x.warehouse),x.rows.length,esc(inventoryStates[x.state]),esc(x.comment)]))+
+ (list.length?'':'<p class="empty">Инвентаризации не найдены.</p>');
+}
+function inventoryDifference(x){
+ if(x.actual==='')return null;
+ const n=Number(String(x.actual).replace(',','.'))*1000;
+ return Number.isFinite(n)&&n>=0?Math.round(n)-x.expected:null;
+}
+function inventoryDiffCell(x){
+ const n=inventoryDifference(x);
+ return n===null?'—':(n>0?'+':'')+qty(n);
+}
+function inventoryStats(){
+ const rows=invEdit.rows, pending=rows.filter(x=>x.actual==='').length;
+ const diffs=rows.map(inventoryDifference);
+ return 'Позиций '+rows.length+' · Не подсчитано '+pending+' · Излишки '+diffs.filter(n=>n>0).length+' · Недостачи '+diffs.filter(n=>n<0).length;
+}
+function inventoryPage(){
+ if(!db.inventory)return '<h1>Инвентаризации</h1><p>Доступны в локальной сборке.</p>';
+ if(!invEdit)return inventoryList();
+ const d=invEdit,editable=d.state==='draft',attrs=editable?'':'disabled';
+ const exists=new Set(d.rows.map(x=>x.product));
+ const products=invPool.filter(x=>!exists.has(x.product));
+ return '<div class="bar draftbar">'+(editable?btn('inv-save','Сохранить','primary')+btn('inv-apply','Провести расхождения','',''+(d.id?'':'disabled')):'')+
+ (d.state==='applied'?btn('inv-reverse','Сторнировать движения'):'')+btn('inv-close','Закрыть')+
+ (d.id?menu('Печать','<a class="btn" href="/api/inventory/'+d.id+'/xlsx" download data-inv-export>Ведомость · Excel</a>'+btn('inv-print','Печатная ведомость')):'')+'</div>'+
+ '<div class="hline"><h1>Инвентаризация '+(d.id?'№ '+pad(d.id):'')+'</h1><span class="tag '+(d.state==='draft'?'new':d.state==='applied'?'delivered':'cancel')+'">'+esc(inventoryStates[d.state])+'</span>'+(d.date?'<span class="muted">'+date(d.date)+'</span>':'')+'</div>'+
+ '<div class="fields">'+label('Склад','<select id="inv-warehouse" '+(d.id?'disabled':'')+'>'+opt(inventoryWarehouses(),d.warehouse)+'</select>')+
+ label('Комментарий','<textarea id="inv-comment" '+attrs+'>'+esc(d.comment)+'</textarea>',true)+'</div>'+
+ (editable?'<div class="bar">'+btn('inv-fill','Дополнить из остатков')+btn('inv-recount','Обновить учётные остатки')+btn('inv-match','Установить факт равным учёту')+'</div>'+
+ '<div class="bar"><select id="inv-product" aria-label="Товар для инвентаризации">'+opt([['','Выберите товар'],...products.map(x=>[x.product,x.name+' · '+x.sku])])+'</select>'+btn('inv-add','Добавить')+
+ '<input id="inv-scan" aria-label="Штрихкод для подсчёта" placeholder="Штрихкод / сканер">'+btn('inv-scan','+1 по штрихкоду')+'</div>':'')+
+ '<div class="bar"><input id="inv-row-search" placeholder="Поиск в позициях" aria-label="Поиск в позициях инвентаризации" value="'+esc(invRowQuery)+'"></div>'+
+ '<p class="muted" id="inv-stats">'+esc(inventoryStats())+'</p>'+
+ '<div class="scroll"><table class="journal inventory-table"><thead><tr><th>Товар</th><th>Ед.</th><th>Учёт</th><th>Факт</th><th>Разница</th><th>Цена справочника</th>'+(editable?'<th></th>':'')+'</tr></thead><tbody>'+
+ d.rows.map((x,i)=>'<tr data-inv-row="'+i+'" '+(contains([x.name,x.sku,x.barcode].join(' '),invRowQuery)?'':'hidden')+'><td>'+esc(x.name)+'<small class="muted inventory-sku">'+esc(x.sku||x.barcode||'')+'</small></td><td>'+esc(x.unit)+'</td><td>'+qty(x.expected)+'</td><td>'+
+ (editable?'<input type="number" step="0.001" min="0" data-inv-actual="'+i+'" aria-label="Факт '+esc(x.name)+'" value="'+esc(x.actual)+'">':x.actual===''?'—':qty(Number(x.actual)*1000))+
+ '</td><td data-inv-diff="'+i+'" class="money">'+inventoryDiffCell(x)+'</td><td>'+money(x.price)+'</td>'+
+ (editable?'<td>'+btn('inv-remove','×','','data-index="'+i+'" aria-label="Убрать '+esc(x.name)+'"')+'</td>':'')+'</tr>').join('')+'</tbody></table></div>'+
+ (d.movements.length?'<h2>Связанные движения</h2>'+simpleTable(['Документ','Этап','Сумма, ₽'],d.movements.map(x=>[btn('open',esc(db.titles[x.kind])+' № '+pad(x.num),'plain','data-id="'+x.id+'"'),x.phase==='apply'?'Корректировка':'Сторно',money(x.total)])):'')+
+ (d.events.length?'<details><summary>История операций</summary>'+simpleTable(['Дата','Действие'],d.events.map(x=>[date(x.date),esc(x.action)]))+'</details>':'')+
+ '<p class="muted">Сохранение черновика не меняет остатки. Проведение создаёт оприходование излишков и списание недостач одной операцией. Цена справочника используется для оценки движения, учёт фактической себестоимости в этой сборке отсутствует.</p>';
+}
+function inventoryAdd(items){
+ const have=new Set(invEdit.rows.map(x=>x.product));
+ const extra=items.filter(x=>!have.has(x.product));
+ if(invEdit.rows.length+extra.length>500)throw Error('Максимум 500 позиций. Разделите подсчёт на несколько документов.');
+ invEdit.rows.push(...extra.map(x=>({...x,actual:''})));
+}
+async function inventorySave(){
+ if(invEdit.state!=='draft')throw Error('Документ закрыт.');
+ const {id,rev,warehouse,comment,rows}=invEdit;
+ const saved=await api('/api/inventory',{id,rev,warehouse,comment,recount:invRecount,rows:rows.map(({product,expected,actual})=>({product,expected,actual}))});
+ inventorySet(saved);await refresh();err='';render();
+}
+async function inventoryScan(){
+ const field=$('#inv-scan'),code=field.value.trim();
+ if(!code)throw Error('Введите штрихкод.');
+ const found=invPool.filter(x=>x.barcode===code);
+ if(found.length!==1)throw Error(found.length?'Этот штрихкод присвоен нескольким товарам. Выберите товар вручную.':'Товар с таким штрихкодом не найден.');
+ inventoryAdd(found);
+ const row=invEdit.rows.find(x=>x.product===found[0].product);
+ row.actual=String(Number(row.actual||0)+1);
+ render();$('#inv-scan').focus();
+}
+async function inventoryAction(a,b){
+ if(a==='inv-stock'){go('inventory','Склад');await inventoryNew()}
+ else if(a==='inv-new')await inventoryNew();
+ else if(a==='inv-search'){invQuery=$('#inv-search').value.trim();render()}
+ else if(a==='inv-open')await inventoryOpen(b.dataset.id);
+ else if(a==='inv-close'){if(guard()){inventoryReset();err='';render()}}
+ else if(!invEdit||invEdit.state!=='draft'&&!['inv-print','inv-reverse'].includes(a))return;
+ else if(a==='inv-add'){const id=Number($('#inv-product').value);if(!id)throw Error('Выберите товар.');inventoryAdd(invPool.filter(x=>x.product===id));render()}
+ else if(a==='inv-remove'){invEdit.rows.splice(Number(b.dataset.index),1);render()}
+ else if(a==='inv-fill'){inventoryAdd(invPool.filter(x=>x.expected!==0));render()}
+ else if(a==='inv-match'){
+  if(!confirm('Установить фактическое количество по учётному остатку для всех позиций?'))return;
+  invEdit.rows.forEach(x=>x.actual=x.expected>=0?String(x.expected/1000):'');render();
+ }
+ else if(a==='inv-recount'){
+  if(!confirm('Обновить учётные остатки? Для товаров с изменившимся остатком фактический подсчёт потребуется повторить.'))return;
+  invPool=(await api('/api/inventory-snapshot',{warehouse:invEdit.warehouse})).rows;
+  const byid=new Map(invPool.map(x=>[x.product,x]));
+  invEdit.rows=invEdit.rows.map(x=>{
+   const fresh=byid.get(x.product);
+   if(!fresh)throw Error('Товар отсутствует в справочнике.');
+   return {...fresh,actual:x.expected===fresh.expected?x.actual:''};
+  });
+  invRecount=true;
+  if(invEdit.id)await inventorySave();else render();
+ }
+ else if(a==='inv-scan')await inventoryScan();
+ else if(a==='inv-save'){await inventorySave();notice('Черновик сохранён')}
+ else if(a==='inv-apply'){
+  if(inventoryDirty())await inventorySave();
+  if(!confirm('Провести излишки и недостачи по сохранённой инвентаризации?'))return;
+  inventorySet(await api('/api/inventory-apply',{id:invEdit.id,rev:invEdit.rev}));await refresh();render();notice('Расхождения проведены');
+ }else if(a==='inv-reverse'){
+  if(!confirm('Создать обратные движения по инвентаризации? Исходные операции останутся в истории.'))return;
+  inventorySet(await api('/api/inventory-reverse',{id:invEdit.id,rev:invEdit.rev}));await refresh();render();notice('Созданы обратные движения');
+ }else if(a==='inv-print'){
+  if(inventoryDirty())throw Error('Сначала сохраните инвентаризацию.');
+  printGrid(await api('/api/inventory/'+invEdit.id+'/print'),'journal');
+ }
+}
+function inventoryMovement(d){
+ const origin=d.inventoryOrigin;
+ return '<div class="bar">'+btn('close','Закрыть')+btn('inv-open','Вернуться к инвентаризации','','data-id="'+origin.inventory+'"')+
+ '<a class="btn" href="/api/docs/'+d.id+'/xlsx" download>Скачать XLSX</a></div>'+
+ '<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+'</h1>'+
+ '<p class="info">Движение '+(origin.phase==='reverse'?'сторно':'корректировки')+' создано инвентаризацией № '+pad(origin.inventory)+'. Для отмены используйте сторно из инвентаризации.</p>'+
+ '<p>'+esc(d.organization)+' · '+esc(d.warehouse)+' · '+date(d.date)+'</p>'+
+ simpleTable(['Товар','Количество','Цена, ₽','Сумма, ₽'],d.items.map(x=>[esc(x.name),qty(Number(x.qty)*1000),money(Number(x.price)*100),money(x.total)]))+
+ '<div class="totals">Итого <output>'+money(d.total)+' ₽</output></div>';
+}
+
 function render(){
  header();
- main.innerHTML=(err?'<div class="error" role="alert">'+esc(err)+'</div>':'')+(draft?doc():db.titles[section]?listDocs():['stock','turnover'].includes(section)?stockPage():section==='contracts'?contracts():section==='tasks'?tasksPage():['cash','balances'].includes(section)?balancePage():['catalog','clients'].includes(section)?directory():section==='layouts'?layouts():section==='settings'?settings():'<h1>'+esc(active)+'</h1><p class="info">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');
+ main.innerHTML=(err?'<div class="error" role="alert">'+esc(err)+'</div>':'')+(draft?doc():section==='inventory'?inventoryPage():db.titles[section]?listDocs():['stock','turnover'].includes(section)?stockPage():section==='contracts'?contracts():section==='tasks'?tasksPage():['cash','balances'].includes(section)?balancePage():['catalog','clients'].includes(section)?directory():section==='layouts'?layouts():section==='settings'?settings():'<h1>'+esc(active)+'</h1><p class="info">Этот раздел ещё не реализован. Действия-заглушки не меняют базу.</p>');
  if(!draft&&db.titles[section])bindColumns();
 }
 function onInput(e){
  const subject=e.target;
+ if(invEdit&&section==='inventory'){
+  if(subject.id==='inv-row-search'){
+   invRowQuery=subject.value;
+   main.querySelectorAll('[data-inv-row]').forEach(el=>{
+    const row=invEdit.rows[Number(el.dataset.invRow)];
+    el.hidden=!contains([row.name,row.sku,row.barcode].join(' '),invRowQuery);
+   });return;
+  }
+  if(subject.id==='inv-comment'){invEdit.comment=subject.value;return}
+  if(subject.hasAttribute('data-inv-actual')){
+   const i=Number(subject.dataset.invActual),row=invEdit.rows[i];
+   row.actual=subject.value;
+   main.querySelector('[data-inv-diff="'+i+'"]').textContent=inventoryDiffCell(row);
+   $('#inv-stats').textContent=inventoryStats();return;
+  }
+ }
  if(subject.matches('#catalog-label-all,[data-label-product]')){
   if(subject.id==='catalog-label-all'){catalogLabels.clear();if(subject.checked)db.catalog.forEach(x=>catalogLabels.add(x.id))}
   else if(subject.checked)catalogLabels.add(Number(subject.dataset.labelProduct));
@@ -1046,13 +1213,28 @@ function onInput(e){
  const tax=$('#tax-summary');if(tax)tax.textContent=taxSummary();
 }
 main.addEventListener('input',onInput);
-main.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='quick-search'){pageIndex=0;query=e.target.value.trim();render();}});
+main.addEventListener('change',async e=>{
+ if(e.target.id!=='inv-warehouse'||!invEdit||pending)return;
+ const chosen=e.target.value;
+ if(invEdit.rows.length&&!confirm('При смене склада текущий список подсчёта будет очищен.')){e.target.value=invEdit.warehouse;return}
+ pending=true;
+ try{
+  invPool=(await api('/api/inventory-snapshot',{warehouse:chosen})).rows;
+  invEdit.warehouse=chosen;invEdit.rows=[];render();
+ }catch(ex){notice(ex.message);render()}finally{pending=false}
+});
+main.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&e.target.id==='inv-search'){e.preventDefault();inventoryAction('inv-search');return}
+ if(e.key==='Enter'&&e.target.id==='inv-scan'&&!pending){e.preventDefault();inventoryScan().catch(ex=>notice(ex.message));return}
+ if(e.key==='Enter'&&e.target.id==='quick-search'){pageIndex=0;query=e.target.value.trim();render();}});
 document.addEventListener('click',async e=>{
+ if(e.target.closest('[data-inv-export]')&&inventoryDirty()){e.preventDefault();notice('Сначала сохраните инвентаризацию.');return}
  if(e.target.closest('[data-saved-export]')&&dirty()){e.preventDefault();notice('Сначала сохрани изменения.');return;}
  const b=e.target.closest('button[data-act]');if(!b||pending||!db)return;
  const a=b.dataset.act;
  try{
-  if(a==='home')go('order','Продажи');
+  if(a.startsWith('inv-')){pending=true;await inventoryAction(a,b)}
+  else if(a==='home')go('order','Продажи');
   else if(a==='section'){const g=b.dataset.group;go(groups[g]?.[0]?.[0]||'pending',g);}
   else if(a==='list')go(b.dataset.section);
   else if(a==='new'){openedPage=section;draft=empty(section);snapshot=JSON.stringify(draft);detail='items';err='';render();}

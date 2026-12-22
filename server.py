@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates, import_export, journal_print, print_packet, label_print
+import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -26,7 +26,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -163,6 +163,7 @@ def present(c,d,full=False,reserve_totals=None):
   reserve_totals={d['id']:sum(n for (order,_),n in by_order.items() if order==d['id'])}
  r={**d,'paid':pay_for(c,d),'shipped':ship_for(c,d),'reserved_qty':(reserve_totals or {}).get(d['id'],0)}
  if full:
+  r['inventoryOrigin']=inventory.origin(c,d['id'])
   if d['kind']=='shipment':
    parties=with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d))
    r['waybill_review']=torg12.review(d,parties,UNIT_CODES)
@@ -171,6 +172,7 @@ def present(c,d,full=False,reserve_totals=None):
  return r
 def make(c,p):
  kind=dockind(p); old=get(c,parse_id(p['id'])) if p.get('id') else None
+ if old and inventory.origin(c,old['id']):raise Bad('Движение создано инвентаризацией. Для отмены откройте её и выполните сторно.')
  if old and (old['kind']!=kind or positive(p.get('rev',0))!=old['rev']):raise Bad('Документ изменился. Откройте его заново.')
  has_child=old and c.execute('select 1 from docs where parent=? limit 1',(old['id'],)).fetchone()
  if has_child and kind!='order':raise Bad('Есть дочерние документы. Редактирование основания пока отключено.')
@@ -448,6 +450,9 @@ def main():
       if not 0<n<=1000000:return self.result({'error':'Слишком большой запрос.'},413)
       p=json.loads(self.rfile.read(n)); 
       if not isinstance(p,dict):raise Bad('Некорректный запрос.')
+      if path=='/api/inventory-snapshot':
+       c.execute('begin')
+       return self.result(inventory.snapshot(app,c,p))
       if path in ('/api/label-options','/api/label-print'):
        c.execute('begin')
        return self.result((label_print.options if path.endswith('options') else label_print.prepare)(app,c,p))
@@ -466,6 +471,8 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/inventory':r=inventory.save(app,c,p)
+       elif path in ('/api/inventory-apply','/api/inventory-reverse'):r=inventory.transition(app,c,p,path.endswith('reverse'))
        elif path=='/api/journal-view':r=journal_print.save_view(app,c,p)
        elif path=='/api/import-preview':r=import_export.preview(app,c,p)
        elif path=='/api/import-apply':r=import_export.apply(app,c,p)
@@ -533,6 +540,15 @@ def main():
         filename+=f'-{ident}'
        else:raise Bad('Макет не найден.')
       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{filename}.xlsx"'})
+     if path.startswith('/api/inventory/'):
+      c.execute('begin')
+      parts=path.split('/')
+      rec=inventory.get(app,c,parse_id(parts[3]))
+      if len(parts)==4:return self.result(rec)
+      if len(parts)==5 and parts[4] in ('xlsx','print'):
+       raw=inventory.export(app,rec)
+       if parts[4]=='print':return self.result(workflow.print_grid(raw,custom=True))
+       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="inventory-{rec["id"]:05}.xlsx"'})
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
       phys=stock(c,rows)
@@ -546,7 +562,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,layoutInfo=dict(journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
