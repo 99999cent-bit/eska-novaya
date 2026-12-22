@@ -1,7 +1,8 @@
 """Operations share the caller's SQLite transaction. Amounts in kopecks, quantities in thousandths."""
 import datetime as dt
 import json
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import print_styles
+from decimal import Decimal, ROUND_HALF_UP
 from order_print import sheet_builder, styled_workbook, amount_in_words, column_number
 from invoice_print import describe
 from vat import printable_totals, printable_line
@@ -133,30 +134,7 @@ def update_orders(s,c,p):
         history(c,d['id'],'Изменён статус заказа' if status else 'Изменена плановая дата отгрузки')
     return {'count':len(records)}
 
-def custom_formats(styles,ns):
-    """Excel can renumber the same styles and custom formats on save."""
-    import re
-    numbers={'2':'0.00','4':'#,##0.00','14':'mm-dd-yy','15':'d-mmm-yy','16':'d-mmm','17':'mmm-yy','18':'h:mm AM/PM','19':'h:mm:ss AM/PM','20':'h:mm','21':'h:mm:ss','22':'m/d/yy h:mm'}
-    numbers.update((el.get('numFmtId'),el.get('formatCode')) for el in styles.iter(ns+'numFmt'))
-    seen={}
-    result=[]
-    for i,xf in enumerate(styles.find(ns+'cellXfs')):
-        align=xf.find(ns+'alignment')
-        attrs=tuple(sorted(align.attrib.items())) if align is not None else ()
-        signature=(tuple(xf.get(k,'0') for k in ('numFmtId','borderId','fillId','fontId')),attrs)
-        code=numbers.get(xf.get('numFmtId'))
-        kind='money' if code in ('0.00','#,##0.00') else 'number'
-        if code:
-            markers=re.sub(r'"[^"]*"|\\.|\[[^]]*\]','',code.casefold()).split(';')[0]
-            is_date=bool(re.search('[dyдг]',markers))
-            is_time=bool(re.search('[hsчс]',markers))
-            # Render common calendar formats in Russian in browser print.
-            # XLSX itself retains the source number format intact.
-            if is_date and not re.search('[0#?]',markers):kind='datetime' if is_time else 'date'
-        result.append((seen.setdefault(signature,i),kind))
-    return result
-
-def waybill_pages(page,widths,ns,formats=None):
+def waybill_pages(page,widths,ns,formats=None,visual=None):
     """Keep row and column spans, including blank space occupied by prior rows."""
     breaks={int(el.get('id')) for el in page.iter(ns+'brk')}
     spans={}
@@ -188,15 +166,16 @@ def waybill_pages(page,widths,ns,formats=None):
             if formats is None:kind='money' if style in (6,8) else 'number'
             else:style,kind=formats[style]
             value=cell.findtext(ns+'v')
+            if visual is not None and value is not None and visual[style]['horizontal']=='general':
+                align='center' if cell.get('t')=='b' else 'right'
+                # Preserve the four-element cell protocol; give only general
+                # numeric/boolean cells an explicit style variant.
+                variant=style+(1000000 if align=='right' else 2000000)
+                visual.setdefault(variant,dict(visual[style],horizontal=align))
+                style=variant
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
             elif cell.get('t')=='b':value='ИСТИНА' if value=='1' else 'ЛОЖЬ'
-            elif kind in ('date','datetime'):
-                try:
-                    seconds=int((Decimal(value)*86400).quantize(Decimal(1),rounding=ROUND_HALF_UP))
-                    stamp=dt.datetime(1899,12,30)+dt.timedelta(seconds=seconds)
-                    value=stamp.strftime('%d.%m.%Y %H:%M' if kind=='datetime' else '%d.%m.%Y')
-                except (OverflowError,ValueError,InvalidOperation):
-                    value=value.replace('.',',')
+            elif formats is not None:value=print_styles.format_number(value,kind)
             elif kind=='money':
                 value=str(Decimal(value).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)).replace('.',',')
             else:value=value.replace('.',',')
@@ -219,8 +198,17 @@ def print_grid(data,custom=False):
         widths=[float(n.get('width')) for n in page.iter(ns+'col')]
         if custom:
             styles=tree.fromstring(z.read('xl/styles.xml'))
-            formats=custom_formats(styles,ns)
-            grid=waybill_pages(page,widths,ns,formats)
+            formats,visual=print_styles.visual_styles(styles)
+            grid=waybill_pages(page,widths,ns,formats,visual)
+            used={cell[0] for rows in grid['pages'] for _,cells in rows for cell in cells}
+            grid['styles']={i:visual[i] for i in used}
+            # Excel width units depend on the default font; estimate with
+            # seven CSS pixels per digit, then shrink to the A4 content area.
+            grid['widthPt']=round(sum(widths)*7*.75,4)
+            pm=page.find(ns+'pageMargins')
+            defaults={'left':.30,'right':.30,'top':.40,'bottom':.40}
+            grid['margins']={key:print_styles.number(pm.get(key) if pm is not None else None,default,0,10)
+                             for key,default in defaults.items()}
             book=tree.fromstring(z.read('xl/workbook.xml'))
             for field in book.iter(ns+'definedName'):
                 if field.get('name')=='_xlnm.Print_Titles':

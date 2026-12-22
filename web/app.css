@@ -97,6 +97,9 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .excel-paper thead{display:table-header-group}
  #paper .excel-paper{font:10pt Arial,sans-serif;table-layout:fixed;width:100%;border-collapse:collapse}
  #paper .excel-paper.narrow{font-size:7.5pt}
+ #paper .excel-paper.xlsx-visual{print-color-adjust:exact;-webkit-print-color-adjust:exact;line-height:1.12}
+ #paper .xlsx-visual td{white-space:pre-wrap;line-height:1.12}
+ #paper .xlsx-visual tr{background:white}
  #paper .excel-paper tr{break-inside:avoid}
  #paper .excel-paper td{border:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:3pt 1pt}
  #paper .excel-paper .s1,#paper .excel-paper .s2,#paper .excel-paper .s8,#paper .excel-paper .s9{font-weight:bold}

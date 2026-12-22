@@ -3,6 +3,8 @@ import argparse
 from collections import Counter
 import datetime
 from pathlib import Path
+from xml.etree import ElementTree as ET
+import print_styles
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -20,6 +22,11 @@ def typed(value):
 
 
 def xlsx(book):
+    root=ET.fromstring(book.loaded_theme) if book.loaded_theme else None
+    theme,theme_fonts=print_styles.theme_info(root)
+    palette=tuple(print_styles.rgb(x) for x in book._colors) if book._colors else print_styles.PALETTE
+    def shade(value,default=None):
+        return print_styles.color(value.to_tree() if value is not None else None,palette,theme,default)
     for index,sheet in enumerate(book,1):
         for size in sheet.column_dimensions.values():
             size.reindex()
@@ -46,11 +53,23 @@ def xlsx(book):
                 value=(cell.data_type,cell.value) if cell.data_type in ('f','e') else typed(cell.value)
                 yield (index,'value',addr),value
                 f=cell.font
-                yield (index,'font',addr),(f.name,f.sz,bool(f.b),bool(f.i))
+                yield (index,'font',addr),(theme_fonts.get(f.scheme,f.name),f.sz,bool(f.b),bool(f.i))
+                yield (index,'font_color',addr),shade(f.color,'#000000')
+                yield (index,'font_decoration',addr),(f.u,bool(f.strike),f.vertAlign)
+                fill=cell.fill
+                if hasattr(fill,'patternType') and fill.patternType is None:
+                    detail=(None,)
+                elif hasattr(fill,'patternType'):
+                    detail=(fill.patternType,shade(fill.fgColor),shade(fill.bgColor) if fill.patternType!='solid' else None)
+                else:
+                    detail=(fill.type,fill.degree,fill.left,fill.right,fill.top,fill.bottom,tuple((stop.position,shade(stop.color)) for stop in fill.stop))
+                yield (index,'fill',addr),detail
                 yield (index,'format',addr),cell.number_format
                 yield (index,'wrap',addr),bool(cell.alignment.wrap_text)
                 yield (index,'alignment',addr),tuple(getattr(cell.alignment,k) for k in ('horizontal','vertical','indent','textRotation','shrinkToFit'))
                 yield (index,'border',addr),tuple(getattr(getattr(cell.border,k,None),'style',None) for k in ('left','top','right','bottom'))
+                yield (index,'border_color',addr),tuple(shade(side.color,'#000000') if side is not None and side.style else None
+                    for side in (getattr(cell.border,k,None) for k in ('left','top','right','bottom')))
 
 
 def xls(book):

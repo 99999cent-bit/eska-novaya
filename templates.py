@@ -4,7 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print,torg12,template_tags,legacy_xls
+import movement_print,torg12,template_tags,legacy_xls,print_styles
 from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
@@ -168,6 +168,10 @@ def parse(raw,schema=None,profile=None):
         require(not any(t.tag==NS+'f' for t in sheet.iter()),'Вместо формул используйте поля из словаря.')
         styles=read('xl/styles.xml')
         require(styles.tag==NS+'styleSheet')
+        # The filled workbook is rebuilt without the source theme package.
+        # Preserve its effective basic colors/fonts as explicit style values.
+        theme=read('xl/theme/theme1.xml') if 'xl/theme/theme1.xml' in names else None
+        print_styles.freeze_theme(styles,theme)
         for child in list(styles):
             if child.tag not in {NS+k for k in ('numFmts','fonts','fills','borders','cellStyleXfs','cellXfs','cellStyles','dxfs','tableStyles','colors')}:styles.remove(child)
         strings=[text(si) for si in read('xl/sharedStrings.xml').iter(NS+'si')] if 'xl/sharedStrings.xml' in names else []

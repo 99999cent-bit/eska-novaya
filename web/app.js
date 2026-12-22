@@ -743,10 +743,11 @@ packetBox.addEventListener('submit',async e=>{
    const forms=await response.json();
    if(request!==packetRequest||!packetBox.open)return;
    const pages=document.createDocumentFragment();
+   resetPrintPages();
    for(const form of forms){
     for(let i=0;i<form.copies;i++){
      const group=document.createElement('section');
-     group.className='packet-copy'+(form.grid.landscape||form.form==='landscape'?' wide-page':'');
+     group.className='packet-copy'+(!form.grid.styles&&(form.grid.landscape||form.form==='landscape')?' wide-page':'');
      group.append(...printTables(form.grid,form.form));
      pages.append(group);
     }
@@ -765,30 +766,89 @@ async function printForm(d,type){
  const grid=await api('/api/docs/'+d.id+'/print-'+type);
  printGrid(grid,type);
 }
+// Only local, validated style data is used. CSS rules carry generated names
+// and bounded numeric paper dimensions, never workbook text or raw CSS.
+let printPageRules=[];
+function resetPrintPages(){
+ for(const [sheet,rule] of printPageRules){
+  const i=Array.from(sheet.cssRules).indexOf(rule);
+  if(i>=0)sheet.deleteRule(i);
+ }
+ printPageRules=[];
+}
+function printGeometry(grid){
+ if(!grid.styles)return null;
+ const landscape=!!grid.landscape, width=(landscape?297:210)/25.4*72;
+ const height=(landscape?210:297)/25.4*72;
+ const clamp=(v,d)=>Number.isFinite(v)?Math.max(0,Math.min(10,v)):d;
+ let top=clamp(grid.margins?.top,.4),bottom=clamp(grid.margins?.bottom,.4),
+     left=clamp(grid.margins?.left,.3),right=clamp(grid.margins?.right,.3);
+ if((left+right)*72>=width){left=.3;right=.3}
+ if((top+bottom)*72>=height){top=.4;bottom=.4}
+ const available=width-(left+right)*72;
+ const rawWidth=Number.isFinite(grid.widthPt)&&grid.widthPt>0?grid.widthPt:available;
+ return {landscape,margins:[top,right,bottom,left],scale:Math.min(1,available/rawWidth),width:Math.min(available,rawWidth)};
+}
+function applyPrintPage(group,geometry){
+ if(!geometry)return;
+ try{
+  const sheet=Array.from(document.styleSheets).find(s=>s.href&&new URL(s.href).origin===location.origin);
+  if(!sheet)return;
+  const name='eskaLayoutPage'+printPageRules.length;
+  const i=sheet.insertRule('@page '+name+' { size: A4 '+(geometry.landscape?'landscape':'portrait')+'; margin: '+geometry.margins.map(x=>x.toFixed(5)+'in').join(' ')+'; }',sheet.cssRules.length);
+  printPageRules.push([sheet,sheet.cssRules[i]]);
+  group.style.setProperty('page',name);
+ }catch(_){/* Named pages are browser-dependent; keep the A4 CSS fallback. */}
+}
+function applyCellVisual(td,style,scale){
+ if(!style)return;
+ const st=td.style;
+ st.fontFamily='"'+style.font+'", Arial, sans-serif';
+ st.fontSize=(style.size*scale)+'pt';st.fontWeight=style.bold?'700':'400';st.fontStyle=style.italic?'italic':'normal';
+ st.textDecorationLine=style.decoration;st.textDecorationStyle=style.decorationStyle;
+ st.color=style.color;st.backgroundColor=style.fill;
+ st.textAlign=({general:'left',centerContinuous:'center',distributed:'justify',fill:'left'})[style.horizontal]||style.horizontal;
+ st.verticalAlign=({center:'middle',distributed:'middle',justify:'middle'})[style.vertical]||style.vertical;
+ // Prefer visibility over clipping if a spreadsheet had wrapping disabled.
+ // Standard word wrapping is used in that case, not forced word breaks.
+ st.overflowWrap=style.wrap?'anywhere':'normal';
+ st.paddingTop='0';st.paddingBottom='0';st.paddingLeft=st.paddingRight=(.75*scale)+'pt';
+ const edge=st.textAlign==='right'?'paddingRight':'paddingLeft';
+ st[edge]=((.75+style.indent*3)*scale)+'pt';
+ for(const side of ['left','right','top','bottom']){
+  const part=style.edges[side];
+  st.setProperty('border-'+side,part?Math.max(.25,part[1]*scale)+'pt '+part[0]+' '+part[2]:'none');
+ }
+}
 function printTables(grid,type){
  if(grid.pages){
+  const geometry=printGeometry(grid);
   const sheets=grid.pages.map(page=>{
    const table=document.createElement('table');
-   table.className='excel-paper '+(grid.widths.length>26?'waybill':'custom');
+   table.className='excel-paper '+(geometry?'xlsx-visual':grid.widths.length>26?'waybill':'custom');
+   if(geometry){table.style.width=geometry.width+'pt';table.style.maxWidth='100%'}
    const cols=document.createElement('colgroup');
    for(const w of grid.widths){const c=document.createElement('col');c.setAttribute('width',w+'%');cols.append(c)}
    table.append(cols);
    const body=table.createTBody();
    for(const [height,cells] of page){
     const row=body.insertRow();
-    row.setAttribute('height',Math.max(1,Math.round(height*.88)));
+    if(geometry)row.style.height=Math.max(1,height*geometry.scale)+'pt';
+    else row.setAttribute('height',Math.max(1,Math.round(height*.88)));
     for(const [style,span,value,down] of cells){
      const td=row.insertCell();
-     td.className='s'+style;
+     if(geometry)applyCellVisual(td,grid.styles[style]||grid.styles[0],geometry.scale);
+     else td.className='s'+style;
      td.colSpan=span;td.rowSpan=down;td.textContent=value;
     }
    }
    return table;
   });
-  if(type==='journal'||type.startsWith('layout-')){
+  if(type==='journal'||type.startsWith('layout-')||geometry){
    const table=sheets[0];
    const group=document.createElement('div');
    group.className=(type==='journal'?'journal-layout ':'custom-layout ')+(grid.landscape?'wide-page':'portrait-page');
+   applyPrintPage(group,geometry);
    if(grid.titles){
     const [first,last]=grid.titles, rows=Array.from(table.rows);
     if(first>1&&last<=rows.length){
@@ -827,6 +887,7 @@ function printTables(grid,type){
  return [wrap];
 }
 function printGrid(grid,type){
+ resetPrintPages();
  $('#paper').replaceChildren(...printTables(grid,type));
  window.print();
 }
