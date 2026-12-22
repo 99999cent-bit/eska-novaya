@@ -670,29 +670,61 @@ packetBox.id='print-packet';
 packetBox.setAttribute('aria-labelledby','packet-title');
 document.body.append(packetBox);
 let packetRequest=null;
+const packetKey=row=>row.id+':'+row.form;
 function packetRows(){
  const rows=[];
  for(const line of packetBox.querySelectorAll('.packet-line')){
   const check=line.querySelector('[type=checkbox]'), input=line.querySelector('[type=number]');
   input.disabled=!check.checked;
-  if(check.checked)rows.push({...line.choice,copies:Number(input.value)});
+  line.querySelector('.packet-order').textContent='';
+  if(check.checked)rows.push({...line.choice,copies:Number(input.value),line});
  }
- return rows;
+ const order=new Map((packetRequest?.order||[]).map((key,i)=>[key,i]));
+ rows.sort((a,b)=>(order.get(packetKey(a))??Number.MAX_SAFE_INTEGER)-(order.get(packetKey(b))??Number.MAX_SAFE_INTEGER));
+ return rows.map(({line,...row},i)=>{line.querySelector('.packet-order').textContent=String(i+1);return row});
+}
+function packetInvalid(rows){
+ const total=rows.reduce((n,r)=>n+r.copies,0);
+ return !total||total>packetRequest.limit||rows.some(r=>!Number.isInteger(r.copies)||r.copies<1)||
+  (packetRequest.missing?.length&&!packetBox.querySelector('#packet-ack').checked);
 }
 function updatePacket(){
+ if(!packetRequest||packetRequest.controller)return;
  const rows=packetRows(), total=rows.reduce((n,r)=>n+r.copies,0);
- const invalid=!total||total>packetRequest.limit||rows.some(r=>!Number.isInteger(r.copies)||r.copies<1);
- packetBox.querySelector('output').textContent=invalid?'Выберите от 1 до '+packetRequest.limit+' экземпляров.':'Выбрано форм — '+rows.length+' · Экземпляров — '+total;
- for(const button of packetBox.querySelectorAll('button[type=submit]'))button.disabled=invalid;
+ packetBox.querySelector('output').textContent='Выбрано форм — '+rows.length+' · Экземпляров — '+total+
+  (!total||total>packetRequest.limit||rows.some(r=>!Number.isInteger(r.copies)||r.copies<1)?' · Допустимо от 1 до '+packetRequest.limit+'.':'');
+ for(const button of packetBox.querySelectorAll('button[type=submit]'))button.disabled=!!packetInvalid(rows);
+}
+function applyPacketPreset(id){
+ const preset=packetRequest.presets.find(x=>String(x.id)===String(id));
+ const selection=preset?.selection;
+ const rows=selection?.rows||[];
+ const map=new Map(rows.map(r=>[packetKey(r),r.copies]));
+ packetRequest.order=rows.map(packetKey);
+ packetRequest.missing=selection?.missing||[];
+ for(const line of packetBox.querySelectorAll('.packet-line')){
+  const count=map.get(packetKey(line.choice));
+  line.querySelector('[type=checkbox]').checked=preset?count!==undefined:packetKey(line.choice)===packetRequest.first;
+  line.querySelector('[type=number]').value=String(count??1);
+ }
+ const notice=packetBox.querySelector('.packet-missing');
+ notice.hidden=!packetRequest.missing.length;
+ const list=notice.querySelector('ul');list.replaceChildren();
+ for(const missing of packetRequest.missing){
+  const li=document.createElement('li');li.textContent=missing.label+': '+missing.reason;list.append(li);
+ }
+ notice.querySelector('#packet-ack').checked=false;
+ updatePacket();
 }
 async function openPacket(){
  if(dirty())throw Error('Сначала сохраните изменения в документе.');
  const source=draft.id, rev=draft.rev;
  const data=await api('/api/docs/'+source+'/packet');
  if(data.rev!==rev||draft?.id!==source||dirty())throw Error('Документ изменился. Откройте его заново.');
- packetRequest={source,rev,limit:data.limit};
+ packetRequest={source,rev,limit:data.limit,presets:data.presets||[],order:[],missing:[],first:packetKey({id:source,form:data.documents[0].forms[0].form})};
  packetBox.innerHTML='<form><header><h2 id="packet-title">Комплект документов</h2><button type="button" aria-label="Закрыть комплект">✕</button></header>'+
-  '<div class="packet-scroll"></div><footer><output aria-live="polite"></output><div class="bar">'+
+  (packetRequest.presets.length?'<div class="packet-presets-choice"><label>Набор <select id="packet-preset">'+opt([['','Без набора'],...packetRequest.presets.map(x=>[x.id,x.name+(x.default?' · по умолчанию':'')])],packetRequest.presets.find(x=>x.default)?.id||'')+'</select></label><small>Порядок отмечен цифрами. Изменения в этом окне не меняют сохранённый набор.</small></div>':'')+
+  '<div class="packet-scroll"></div><div class="packet-missing" hidden><strong>Некоторые формы недоступны</strong><ul></ul><label><input id="packet-ack" type="checkbox"> Печатать только доступные формы</label></div><footer><output aria-live="polite"></output><div class="bar">'+
   '<button type="submit" class="primary" value="'+(data.pdf?'pdf':'print')+'">Распечатать</button>'+
   (data.pdf?'<button type="submit" value="print">Печать в браузере</button>':'')+
   '<button type="button">Отмена</button></div><small>'+(data.pdf?'«Распечатать» скачает общий PDF.':'Сохранить комплект в PDF можно в диалоге печати браузера.')+
@@ -707,15 +739,15 @@ async function openPacket(){
    const line=document.createElement('div');
    line.className='packet-line';
    line.choice={id:d.id,form:entry.form,version:entry.version};
-   line.innerHTML='<label><input type="checkbox" '+(d.id===source&&index===0?'checked':'')+'>'+esc(entry.title)+'</label>'+
+   line.innerHTML='<span class="packet-order" aria-hidden="true"></span><label><input type="checkbox" '+(d.id===source&&index===0?'checked':'')+'>'+esc(entry.title)+'</label>'+
     '<input type="number" min="1" max="'+data.limit+'" step="1" value="1" required aria-label="Экземпляры · '+esc(caption+' · '+entry.title)+'"><span>экз.</span>';
    list.append(line);
   }
  }
- updatePacket();
+ applyPacketPreset(packetRequest.presets.find(x=>x.default)?.id||'');
  packetBox.showModal();
 }
-packetBox.addEventListener('input',updatePacket);
+packetBox.addEventListener('input',e=>{if(e.target.id==='packet-preset')applyPacketPreset(e.target.value);else updatePacket()});
 packetBox.addEventListener('click',e=>{if(e.target.closest('button[type=button]'))packetBox.close()});
 packetBox.addEventListener('close',()=>{packetRequest?.controller?.abort();packetRequest=null});
 packetBox.addEventListener('submit',async e=>{
@@ -723,12 +755,13 @@ packetBox.addEventListener('submit',async e=>{
  const request=packetRequest;
  if(!request||request.controller)return;
  const mode=e.submitter?.value||'print';
- const body={source:request.source,rev:request.rev,rows:packetRows()};
+ const selected=packetRows();if(packetInvalid(selected))return;
+ const body={source:request.source,rev:request.rev,rows:selected};
  const status=packetBox.querySelector('[role=alert]');
  request.controller=new AbortController();
  try{
   status.textContent=mode==='pdf'?'Формируем PDF…':'Готовим страницы…';
-  for(const control of packetBox.querySelectorAll('button[type=submit],input'))control.disabled=true;
+  for(const control of packetBox.querySelectorAll('button[type=submit],input,select'))control.disabled=true;
   const response=await fetch('/api/packet-'+mode,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(body),signal:request.controller.signal});
   if(!response.ok)throw Error((await response.json()).error||'Комплект не сформирован.');
@@ -759,10 +792,134 @@ packetBox.addEventListener('submit',async e=>{
  }catch(ex){
   if(packetRequest===request&&ex.name!=='AbortError'){
    status.textContent=ex.message;request.controller=null;
-   for(const input of packetBox.querySelectorAll('input'))input.disabled=false;
+   for(const input of packetBox.querySelectorAll('input,select'))input.disabled=false;
    updatePacket();
   }
  }
+});
+// Preset recipes are independent of document IDs. Rules are ordered, and
+// "all linked" expands only to the eligible concrete documents in the print dialog.
+const presetBox=document.createElement('dialog');
+presetBox.id='packet-preset-editor';presetBox.setAttribute('aria-labelledby','preset-title');
+document.body.append(presetBox);
+const presetKinds=['order','invoice','shipment','return'];
+let presetEditor=null;
+const ruleKey=r=>[r.target,r.kind,r.form].join(':');
+function presetSnapshot(){
+ return JSON.stringify({name:presetEditor.name,default:presetEditor.default,rules:presetEditor.rules});
+}
+function readPresetEditor(){
+ if(!presetEditor||!presetBox.open)return;
+ presetEditor.name=presetBox.querySelector('[name=name]').value;
+ presetEditor.default=presetBox.querySelector('[name=default]').checked;
+ presetEditor.rules=Array.from(presetBox.querySelectorAll('.preset-rule')).map(line=>{
+  const [target,kind,form]=line.querySelector('select').value.split(':');
+  return {target,kind,form,copies:Number(line.querySelector('[type=number]').value)};
+ });
+}
+function canLeavePreset(){
+ readPresetEditor();
+ return presetEditor.baseline===presetSnapshot()||confirm('Отменить несохранённые изменения набора?');
+}
+function selectPreset(id){
+ const item=presetEditor.data.presets.find(x=>String(x.id)===String(id));
+ const first=presetEditor.data.choices.find(x=>x.active);
+ Object.assign(presetEditor,{id:item?.id??null,rev:item?.rev??0,name:item?.name??'',default:item?.default??false,
+  rules:item?item.rules.map(x=>({...x})):first?[{target:first.target,kind:first.kind,form:first.form,copies:1}]:[]});
+ presetEditor.baseline=presetSnapshot();renderPresetEditor();
+}
+function renderPresetEditor(message=''){
+ const e=presetEditor, data=e.data;
+ presetBox.innerHTML='<form><header><h2 id="preset-title">Наборы печати · '+esc(db.titles[e.kind])+'</h2><button type="button" data-preset-action="close" aria-label="Закрыть настройки комплектов">✕</button></header>'+
+ '<div class="preset-body"><label>Сохранённый набор<select name="selected">'+opt([['','Новый набор'],...data.presets.map(x=>[x.id,x.name+(x.default?' · по умолчанию':'')])],e.id||'')+'</select></label>'+
+ '<label>Название набора<input name="name" maxlength="80" required value="'+esc(e.name)+'"></label>'+
+ '<label class="preset-default"><input type="checkbox" name="default" '+(e.default?'checked':'')+'> Использовать по умолчанию</label>'+
+ '<p class="muted">«Этот документ» — открытая карточка. «Все связанные» — каждый действующий документ выбранного типа из той же цепочки, кроме открытого. Строки печатаются сверху вниз.</p>'+
+ '<div class="preset-rules"></div><button type="button" data-preset-action="add">Добавить форму</button><output class="preset-total"></output></div>'+
+ '<footer><div class="bar"><button class="primary" type="submit">Сохранить набор</button>'+
+ (e.id?'<button type="button" data-preset-action="delete">Удалить набор</button>':'')+
+ '<button type="button" data-preset-action="close">Закрыть</button></div><div role="alert">'+esc(message)+'</div></footer></form>';
+ const list=presetBox.querySelector('.preset-rules');
+ for(const [i,rule] of e.rules.entries()){
+  const line=document.createElement('div');line.className='preset-rule';line.dataset.index=i;
+  const selected=ruleKey(rule);
+  const items=data.choices.filter(x=>x.active||x.key===selected).map(x=>[x.key,x.label]);
+  if(!items.some(x=>x[0]===selected))items.push([selected,'Недоступная форма · '+rule.form]);
+  line.innerHTML='<label>Форма '+(i+1)+'<select aria-label="Форма '+(i+1)+'">'+opt(items,selected)+'</select></label>'+
+    '<label>Экз.<input type="number" aria-label="Экземпляры формы '+(i+1)+'" min="1" max="'+data.limit+'" step="1" required value="'+esc(rule.copies)+'"></label>'+
+    '<div class="preset-move"><button type="button" data-preset-action="up" aria-label="Форма '+(i+1)+' выше" '+(i===0?'disabled':'')+'>↑</button>'+
+    '<button type="button" data-preset-action="down" aria-label="Форма '+(i+1)+' ниже" '+(i===e.rules.length-1?'disabled':'')+'>↓</button>'+
+    '<button type="button" data-preset-action="remove" aria-label="Убрать форму '+(i+1)+'">✕</button></div>';
+  list.append(line);
+ }
+ updatePresetTotal();
+}
+function updatePresetTotal(){
+ const total=Array.from(presetBox.querySelectorAll('.preset-rule input')).reduce((n,x)=>n+Number(x.value),0);
+ presetBox.querySelector('.preset-total').textContent='Экземпляров до раскрытия связанных документов: '+total+' (максимум '+presetEditor.data.limit+').';
+}
+async function openPresetSettings(kind){
+ if(!presetKinds.includes(kind))return;
+ if(dirty())throw Error('Сначала сохраните изменения в документе.');
+ const data=await api('/api/packet-presets/'+kind);
+ presetEditor={kind,data,busy:false};
+ selectPreset(data.presets[0]?.id||'');
+ presetBox.showModal();
+}
+function lockPreset(){
+ const locked=Array.from(presetBox.querySelectorAll('button,input,select')).map(el=>[el,el.disabled]);
+ for(const [el] of locked)el.disabled=true;
+ return ()=>{for(const [el,disabled] of locked)el.disabled=disabled};
+}
+presetBox.addEventListener('input',e=>{if(e.target.matches('.preset-rule input'))updatePresetTotal()});
+presetBox.addEventListener('change',e=>{
+ if(e.target.name!=='selected'||presetEditor.busy)return;
+ const selected=e.target.value;
+ if(!canLeavePreset()){e.target.value=presetEditor.id||'';return}
+ selectPreset(selected);
+});
+presetBox.addEventListener('cancel',e=>{if(presetEditor.busy||!canLeavePreset())e.preventDefault()});
+presetBox.addEventListener('close',()=>presetEditor=null);
+presetBox.addEventListener('click',async e=>{
+ const button=e.target.closest('[data-preset-action]');
+ if(!button||!presetEditor||presetEditor.busy)return;
+ const action=button.dataset.presetAction;
+ if(action==='close'){if(canLeavePreset())presetBox.close();return}
+ readPresetEditor();
+ if(action==='delete'){
+  if(!confirm('Удалить сохранённый набор? Документы и макеты не изменятся.'))return;
+  presetEditor.busy=true;const unlock=lockPreset();
+  try{
+   await api('/api/packet-presets',{action:'delete',kind:presetEditor.kind,id:presetEditor.id,rev:presetEditor.rev});
+   presetEditor.data=await api('/api/packet-presets/'+presetEditor.kind);
+   selectPreset(presetEditor.data.presets[0]?.id||'');presetBox.querySelector('[role=alert]').textContent='Набор удалён';
+  }catch(ex){presetBox.querySelector('[role=alert]').textContent=ex.message}
+  finally{presetEditor.busy=false;unlock()}
+  return;
+ }
+ const rules=presetEditor.rules,i=Number(button.closest('.preset-rule')?.dataset.index);
+ if(action==='add'){
+  const used=new Set(rules.map(ruleKey)),item=presetEditor.data.choices.find(x=>x.active&&!used.has(x.key));
+  if(!item||rules.length>=presetEditor.data.limit){presetBox.querySelector('[role=alert]').textContent='Больше форм добавить нельзя.';return}
+  rules.push({target:item.target,kind:item.kind,form:item.form,copies:1});
+ }else if(action==='remove')rules.splice(i,1);
+ else if(action==='up'||action==='down'){
+  const j=i+(action==='up'?-1:1);
+  if(j<0||j>=rules.length)return;
+  [rules[i],rules[j]]=[rules[j],rules[i]];
+ }
+ renderPresetEditor();
+});
+presetBox.addEventListener('submit',async e=>{
+ e.preventDefault();if(!presetEditor||presetEditor.busy)return;
+ readPresetEditor();
+ const state=presetEditor;state.busy=true;const unlock=lockPreset();
+ try{
+  const saved=await api('/api/packet-presets',{action:'save',kind:state.kind,id:state.id,rev:state.rev,name:state.name,default:state.default,rules:state.rules});
+  state.data=await api('/api/packet-presets/'+state.kind);
+  selectPreset(saved.id);presetBox.querySelector('[role=alert]').textContent='Набор сохранён';
+ }catch(ex){presetBox.querySelector('[role=alert]').textContent=ex.message}
+ finally{state.busy=false;unlock()}
 });
 async function printForm(d,type){
  const supplemental=['acceptance','goods-receipt','invoice-art'].includes(type);
@@ -943,7 +1100,7 @@ function doc(){
  const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
  const labels=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment'].includes(k)
   ?btn('print-labels','Ценники 70 × 49,5 мм','','data-format="price"')+btn('print-labels','Этикетки 58 × 40 мм','','data-format="thermal"'):'';
- const setup=packet+labels+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
+ const setup=packet+(db.layoutInfo&&presetKinds.includes(k)?btn('packet-presets','Настроить комплекты…','','data-kind="'+k+'"'):'')+labels+(db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'');
  const printMenu=(canPrint?customPrint(d):'')+movement+picking+supplemental+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+artPrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
@@ -1118,8 +1275,9 @@ function layouts(){
  const journal=info.journals?.[layoutKind];
  const kinds={...db.titles,...Object.fromEntries(Object.entries(info.journals||{}).map(([k,v])=>[k,v.title]))};
  const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
+ const packetSetup=presetKinds.includes(layoutKind)?btn('packet-presets','Настроить комплекты…','','data-kind="'+layoutKind+'"'):'';
  return '<div class="bar"><h1>Печатные формы</h1>'+(journalOrigin?btn('journal-return','Вернуться к списку'):layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
- '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
+ packetSetup+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a>':'')+
@@ -1395,6 +1553,7 @@ document.addEventListener('click',async e=>{
    finally{pending=false;if(labelsBox.open)updateLabels()}
   }
   else if(a==='packet'){pending=true;await openPacket()}
+  else if(a==='packet-presets'){pending=true;await openPresetSettings(b.dataset.kind)}
   else if(a==='journal-setup'){
    journalOrigin={section,active,pageIndex,query,criteria,filtersOn,sortKey,sign,selection:new Set(selection)};
    layoutKind='list-'+section;layoutOrigin=null;go('layouts','Моя компания');

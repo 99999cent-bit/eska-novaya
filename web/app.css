@@ -189,3 +189,32 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
 .invoice-art-form h3{margin:0}
 .invoice-art-preview{display:block;max-width:180px;max-height:110px;object-fit:contain;background:#fff;border:1px solid var(--border)}
 #paper .invoice-art-print{display:block;object-fit:contain;max-width:100%;margin:2pt}
+/* Local reusable printing recipes */
+.packet-line{grid-template-columns:22px minmax(0,1fr) 64px 32px}
+.packet-order{font-size:12px;color:#516278;text-align:center;font-variant-numeric:tabular-nums}
+.packet-presets-choice{padding:10px 16px;border-bottom:1px solid var(--border);display:grid;gap:5px}
+.packet-presets-choice label{display:flex;align-items:center;gap:8px}
+.packet-presets-choice select{min-width:0;flex:1}
+.packet-missing{padding:8px 16px;background:#fff2df;color:#69421a;max-height:24vh;overflow:auto}
+.packet-missing[hidden]{display:none}
+.packet-missing ul{margin:5px 0;padding-left:22px}
+.packet-missing li{overflow-wrap:anywhere}
+.packet-missing label{display:flex;align-items:center;gap:8px}
+#packet-preset-editor{padding:0;width:min(760px,96vw);max-height:90vh;border:1px solid #9faeba;border-radius:6px;color:var(--ink);box-shadow:0 12px 40px #223a4e42}
+#packet-preset-editor::backdrop{background:#15273755}
+#packet-preset-editor form{max-height:88vh;display:flex;flex-direction:column}
+#packet-preset-editor header,#packet-preset-editor footer{padding:12px 16px;background:#f5f7f8}
+#packet-preset-editor header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border)}
+#packet-preset-editor h2{margin:0;font-size:18px}
+#packet-preset-editor footer{border-top:1px solid var(--border)}
+#packet-preset-editor [role=alert]{color:#8f4310;margin-top:8px;overflow-wrap:anywhere}
+.preset-body{overflow:auto;padding:12px 16px;display:grid;gap:10px}
+.preset-body>label,.preset-rule label{display:grid;gap:5px;min-width:0}
+.preset-body .preset-default{display:flex;align-items:center;gap:8px}
+.preset-rule{display:grid;grid-template-columns:minmax(0,1fr) 64px auto;align-items:end;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)}
+.preset-rule select{width:100%;min-width:0}
+.preset-rule input{width:64px}
+.preset-move{display:flex;gap:4px}
+.preset-total{font-size:13px;color:#516278}
+@media(max-width:480px){.preset-rule{grid-template-columns:minmax(0,1fr) 64px}.preset-rule label:first-child{grid-column:1/-1}.preset-move{justify-content:end}}
+@media print{#packet-preset-editor,#print-packet{display:none!important}}

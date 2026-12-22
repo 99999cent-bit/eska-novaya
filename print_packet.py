@@ -70,7 +70,7 @@ def export(s,c,d,key):
 
 def prepare(s,c,p):
     source=s.get(c,s.parse_id(p.get('source')))
-    if source['rev']!=p.get('rev'):raise s.Bad('Карточка изменилась. Откройте её заново.')
+    if type(p.get('rev')) is not int or source['rev']!=p.get('rev'):raise s.Bad('Карточка изменилась. Откройте её заново.')
     forms={(doc['id'],item['form']):item for doc in options(s,c,source) for item in doc['forms']}
     rows=p.get('rows')
     if not isinstance(rows,list) or not 1<=len(rows)<=LIMIT:raise s.Bad('Отметьте формы для печати.')
@@ -82,7 +82,8 @@ def prepare(s,c,p):
         ident=s.parse_id(row.get('id'))
         key=s.txt(row,'form')
         item=forms.get((ident,key))
-        if not item or item['version']!=row.get('version') or (ident,key) in seen:
+        version=row.get('version')
+        if not item or not isinstance(version,list) or any(type(v) is not int for v in version) or item['version']!=version or (ident,key) in seen:
             raise s.Bad('Документ или макет изменился. Откройте комплект заново.')
         seen.add((ident,key))
         count=row.get('copies')

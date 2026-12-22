@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import acceptance_print, invoice_art
+import acceptance_print, invoice_art, packet_presets
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -27,7 +27,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA + packet_presets.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -488,6 +488,7 @@ def main():
        elif path=='/api/import-preview':r=import_export.preview(app,c,p)
        elif path=='/api/import-apply':r=import_export.apply(app,c,p)
        elif path=='/api/layouts':r=templates.save(app,c,p)
+       elif path=='/api/packet-presets':r=packet_presets.save(app,c,p)
        elif path=='/api/template-tags':r=template_tags.create(app,c,p)
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
@@ -578,6 +579,9 @@ def main():
       row=c.execute('select png from invoice_art_version where id=? and organization=? and kind=?',(ident,org,kind)).fetchone()
       if not row:raise Bad('Изображение недоступно.')
       return self.send(row['png'],'image/png')
+     if path.startswith('/api/packet-presets/'):
+      c.execute('begin')
+      return self.result(packet_presets.editor(app,c,path.rsplit('/',1)[1]))
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
       phys=stock(c,rows)
@@ -605,8 +609,7 @@ def main():
       c.execute('begin')
       parts=path.split('/'); d=get(c,parse_id(parts[3]))
       if len(parts)==5 and parts[4]=='packet':
-       return self.result(dict(rev=d['rev'],documents=print_packet.options(app,c,d),
-                               pdf=print_packet.available(),limit=print_packet.LIMIT))
+       return self.result(packet_presets.packet(app,c,d))
       if len(parts)==5 and parts[4]=='contract-xlsx':
        return self.send(workflow.contract_book(app,c,d['id']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="contract-{d["id"]}.xlsx"'})
       if len(parts)==5 and parts[4]=='portrait-xlsx':
