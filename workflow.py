@@ -162,7 +162,9 @@ def print_grid(data):
             if value is None:value=''.join(v.text or '' for v in cell.iter(ns+'t'))
             elif style in (6,8):value=f'{Decimal(value):,.2f}'.replace(',',' ').replace('.',',')
             elif style==7:value=format(Decimal(value),'f').replace('.',',')
-            cells.append([style,spans.get(ref,1),value])
-            offset=start+spans.get(ref,1)
+            span=spans.get(ref,1)
+            if style==16 and len(widths) in (8,9):span=3  # include space before recipient signature
+            cells.append([style,span,value])
+            offset=start+span
         rows.append(cells)
     return dict(rows=rows,widths=[round(x*100/sum(widths),2) for x in widths])

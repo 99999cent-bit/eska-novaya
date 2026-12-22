@@ -3,18 +3,32 @@ from base64 import b64decode
 from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
-import re,zipfile
+import math,re,zipfile
+import movement_print
+from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook
 from vat import printable_line,printable_totals
 
 SCHEMA="""create table if not exists templates(
  id integer primary key, kind text not null, title text not null, file blob not null, active integer not null default 1,
- rev integer not null default 1, unique(kind,title));"""
+ rev integer not null default 1, unique(kind,title));
+create table if not exists template_history(
+ template integer not null references templates(id), version integer not null, file blob not null,
+ primary key(template,version));"""
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 TOKEN=re.compile(r'\{\{([^{}]+)\}\}')
 LINE=('№','Товар','Артикул','Ед','Количество','Цена','Скидка','Ставка','НДССтроки','Сумма')
 FIXED=('Номер','Дата','Документ','Организация','ИНН','КПП','Банк','БИК','РасчётныйСчёт','КоррСчёт','АдресОрганизации','Контрагент','ИННКонтрагента','КППКонтрагента','АдресКонтрагента','Склад','АдресДоставки','Комментарий','Основание','Договор','Итого','НДС','Прописью')
-def example(base):
+FIXED+=('Грузоотправитель','Грузополучатель','Поставщик','Покупатель','Руководитель',
+        'Бухгалтер','Отпустил','Принял','Получил','Срок','ВторойСклад','Назначение',
+        'ВходящийНомер','Проект','Канал','БезНДС','РежимНДС','Позиций','ПроверкаРеквизитов')
+FIXED+=('ИтогоТекст','НалогТекст','ВремяПечати','ВсегоКоличество')
+LINE+=('БезНДССтроки','ОКЕИ','Упаковка','Мест','Брутто','ТоварСПараметрами','Штрихкод','Ячейка')
+
+def example(base,kind=None):
+    """Keep the original generic example available to existing installations."""
+    if kind=='picking':return movement_print.picking_basis(base)
+    if kind:return basis(base,kind)
     rows,merges,row=sheet_builder()
     row(34,[('A','{{Документ}} № {{Номер}} от {{Дата}}',2,'J')])
     for key,value in [('Организация','{{Организация}}, ИНН {{ИНН}}'),('Контрагент','{{Контрагент}}, ИНН {{ИННКонтрагента}}'),('Адрес доставки','{{АдресДоставки}}'),('Основание','{{Основание}}')]:
@@ -25,6 +39,66 @@ def example(base):
     row(30,[('A','{{Прописью}}',1,'J')])
     row(35,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
     return styled_workbook(rows,merges,(6,8,7,10,12,8,10,13,12,15),6,'Макет',base)
+
+def basis(base,kind):
+    if kind in movement_print.WIDTHS:return movement_print.basis(base,kind)
+    rows,merges,row=sheet_builder()
+    widths=(6,12,17,10,10,10,12,12,13,16)
+    def field(name,content,height=27):
+        row(height,[('A',name,1,'C'),('D',content,0,'J')])
+    title='Счёт на оплату' if kind=='invoice' else '{{Документ}}'
+    row(32,[('A',title+' № {{Номер}} от {{Дата}}',2,'J')])
+    if kind=='invoice':
+        row(22,[('A','Банковские реквизиты получателя',3,'J')])
+        row(34,[('A','{{Банк}}',5,'F'),('G','БИК',3,None),('H','{{БИК}}',5,'J')])
+        row(24,[('A','ИНН {{ИНН}}',5,'C'),('D','КПП {{КПП}}',5,'F'),('G','Кор. счёт',3,None),('H','{{КоррСчёт}}',5,'J')])
+        row(30,[('A','{{Организация}}',5,'F'),('G','Р/с',3,None),('H','{{РасчётныйСчёт}}',5,'J')])
+        row(28,[('A','{{ПроверкаРеквизитов}}',10,'J')])
+    internal=kind in ('transfer','receipt','writeoff')
+    payment=kind in ('payment','outgoing')
+    if internal or payment:
+        field('Организация','{{Организация}}')
+        if payment:
+            field('Контрагент','{{Контрагент}}')
+            field('Номер операции','{{ВходящийНомер}}')
+            field('Назначение платежа','{{Назначение}}',46)
+            field('Основание','{{Основание}}')
+        else:
+            field('Со склада' if kind=='transfer' else 'Склад','{{Склад}}')
+            if kind=='transfer':field('На склад','{{ВторойСклад}}')
+    else:
+        field('Поставщик','{{Поставщик}}',39)
+        field('Покупатель','{{Покупатель}}',39)
+        if kind=='invoice':field('Грузополучатель','{{Грузополучатель}}',39)
+        if kind in ('order','invoice'):field('Доставка','{{АдресДоставки}}',32)
+        if kind in ('order','purchase','invoice','supplier_invoice'):field('Срок','{{Срок}}')
+        if kind!='invoice':field('Склад','{{Склад}}')
+        field('Основание','{{Основание}}')
+    if not payment:
+        hdr=len(rows)+1
+        columns=[('A','№','№',4,None),('B','Наименование','Товар',5,'C'),
+                 ('D','Ед.','Ед',4,None),('E','Кол-во','Количество',7,None),
+                 ('F','Цена, ₽','Цена',6,None),('G','Скидка, %','Скидка',6,None),
+                 ('H','Ставка','Ставка',4,None),('I','НДС, ₽','НДССтроки',6,None),
+                 ('J','Сумма, ₽','Сумма',6,None)]
+        if internal:
+            columns=columns[:6]+[('H','Артикул','Артикул',5,'I'),columns[-1]]
+        row(29,[(col,label,3,end) for col,label,_,_,end in columns])
+        row(28,[(col,'{{'+key+'}}',style,end) for col,_,key,style,end in columns])
+        if not internal:
+            row(24,[('A','{{РежимНДС}}',1,'E'),('F','НДС, ₽',9,'I'),('J','{{НДС}}',8,None)])
+    else:hdr=1
+    row(26,[('A','Итого, ₽',9,'I'),('J','{{Итого}}',8,None)])
+    row(34,[('A','{{Прописью}}',1,'J')])
+    row(29,[('A','{{Комментарий}}',0,'J')])
+    if kind=='invoice':
+        field('Руководитель','_____________  {{Руководитель}}')
+        field('Главный бухгалтер','_____________  {{Бухгалтер}}')
+    elif kind=='supplier_return':
+        row(32,[('A','Сдал ________________',0,'E'),('F','Принял ________________',0,'J')])
+    else:
+        row(32,[('A','Ответственный _____________________',0,'J')])
+    return styled_workbook(rows,merges,widths,hdr,'Макет',base)
 
 def parse(raw):
     def require(ok,message='Поддерживается один лист XLSX, до 26 столбцов и 400 строк.'):
@@ -52,12 +126,20 @@ def parse(raw):
             for i in range(max(1,int(el.get('min'))),min(26,int(el.get('max')))+1):
                 widths[i-1]=min(130,max(1,float(el.get('width','12'))))
         landscape=any(t.get('orientation')=='landscape' for t in sheet.iter(NS+'pageSetup'))
-        merges={};occupied=set();end=1
+        merges={};occupied=set();end=1;vertical=[]
         for item in sheet.iter(NS+'mergeCell'):
             m=re.fullmatch(r'([A-Z])(\d+):([A-Z])(\d+)',item.get('ref'))
-            require(m and m[2]==m[4] and m[1]<m[3],'Объединяйте ячейки только в пределах одной строки.')
-            merges[m[1]+m[2]]=m[3];end=max(end,ord(m[3])-64)
-            for i in range(ord(m[1])+1,ord(m[3])+1):occupied.add(chr(i)+m[2])
+            require(m and m[1]<=m[3] and 1<=int(m[2])<=int(m[4])<=400)
+            first,last=int(m[2]),int(m[4])
+            anchor=m[1]+m[2]
+            for n in range(first,last+1):
+                for i in range(ord(m[1]),ord(m[3])+1):
+                    coord=chr(i)+str(n)
+                    require(coord not in occupied and coord not in merges,'В макете пересекаются объединённые ячейки.')
+                    if coord!=anchor:occupied.add(coord)
+            if first!=last:vertical.append((m[1],first,m[3],last))
+            merges[anchor]=m[3] if first==last and m[1]!=m[3] else None
+            end=max(end,ord(m[3])-64)
         rows={};repeat=set();found=False
         for row in sheet.iter(NS+'row'):
             n=int(row.get('r'))
@@ -78,6 +160,8 @@ def parse(raw):
                     v=Decimal(v);require(v.is_finite())
                 if isinstance(v,str):
                     require(len(v)<=6000)
+                    plain=TOKEN.sub('',v)
+                    require('{{' not in plain and '}}' not in plain,'Проверьте скобки в поле '+pos+'.')
                     for key in TOKEN.findall(v):
                         found=True
                         require(key in FIXED+LINE,'Неизвестное поле «'+key[:60]+'».')
@@ -86,55 +170,149 @@ def parse(raw):
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
         require(found,'Добавьте поля из словаря, например {{Номер}}.')
         require(len(repeat)<=1,'Все поля позиции должны быть в одной строке.')
-        return rows,next(iter(repeat),None),widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True)
+        line=next(iter(repeat),None)
+        for _,first,_,last in vertical:
+            require(not line or not first<=line<=last,'Объединение по вертикали пересекает строку товаров.')
+            rows.setdefault(last,(15,[]))
+        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical
+
+def upload(s,p,kind):
+    try:
+        raw=b64decode(p.get('file',''),validate=True)
+        if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
+        _,repeat,*_=parse(raw)
+        if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
+    except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
+    except Exception:raise s.Bad('Не удалось разобрать XLSX. Скачайте пример и проверьте структуру.')
+    return raw
+
+def listing(c):
+    return [dict(t) for t in c.execute('''select id,title,kind,rev,active,
+        1+(select count(*) from template_history where template=templates.id) as version
+        from templates order by id desc''')]
+
+def previous(s,c,ident,version):
+    row=c.execute('select file from template_history where template=? and version=?',(ident,version)).fetchone()
+    if not row:raise s.Bad('Нет такой сохранённой версии.')
+    return row['file']
 
 def save(s,c,p):
     if p.get('id'):
-        row=c.execute('update templates set active=1-active,rev=rev+1 where id=? and rev=?',(s.parse_id(p['id']),s.parse_id(p.get('rev'))))
-        if not row.rowcount:raise s.Bad('Обновите список шаблонов.')
-        return {'ok':True}
+        ident=s.parse_id(p['id'])
+        t=c.execute('select * from templates where id=? and rev=?',(ident,s.parse_id(p.get('rev')))).fetchone()
+        if not t:raise s.Bad('Обновите список шаблонов.')
+        action=p.get('action','toggle')
+        if action=='toggle':
+            c.execute('update templates set active=1-active,rev=rev+1 where id=?',(ident,))
+            return {'ok':True}
+        if action=='restore':raw=previous(s,c,ident,s.parse_id(p.get('version')))
+        elif action=='replace':raw=upload(s,p,t['kind'])
+        else:raise s.Bad('Неизвестное действие с макетом.')
+        if raw==t['file']:raise s.Bad('Эта версия уже используется.')
+        version=c.execute('select count(*)+1 from template_history where template=?',(ident,)).fetchone()[0]
+        c.execute('insert into template_history values(?,?,?)',(ident,version,t['file']))
+        c.execute('update templates set file=?,rev=rev+1 where id=?',(raw,ident))
+        return {'id':ident,'version':version+1}
     kind=s.txt(p,'kind');title=s.txt(p,'title',80)
     if kind not in s.TITLES or not title:raise s.Bad('Заполните название и вид документа.')
-    try:
-        raw=b64decode(p.get('file',''),validate=True)
-        parse(raw)
-    except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLSX.')
-    except Exception:raise s.Bad('Не удалось разобрать XLSX. Скачайте пример и проверьте структуру.')
+    raw=upload(s,p,kind)
     if c.execute('select 1 from templates where kind=? and title=?',(kind,title)).fetchone():raise s.Bad('Выберите другое название для новой версии.')
     return dict(id=c.execute('insert into templates(kind,title,file) values(?,?,?)',(kind,title,raw)).lastrowid)
 
-def render(s,c,d,ident):
-    t=c.execute('select * from templates where id=? and active=1 and kind=?',(ident,d['kind'])).fetchone()
-    if not t:raise s.Bad('Выберите активный шаблон этого документа.')
-    source,repeat,widths,landscape,styles=parse(t['file'])
+def parties(s,c,d):
     snap=d.get('invoice_snapshot') or d.get('shipment_snapshot') or d.get('order_snapshot')
-    if not snap:snap=s.invoice_snapshot(c,d) if d['client'] else {'org':{},'payer':{}}
-    snap=s.with_contract(c,d,snap)
+    if d['kind']=='return':
+        parent=s.get(c,d['parent'])
+        snap=dict(parent.get('shipment_snapshot') or s.shipment_snapshot(c,parent),
+                  basis='Отгрузка № %05d от %s'%(parent['num'],date(parent['date'])))
+    if not snap:
+        settings=s.settings(c)
+        org=settings.get('requisites',{}) if d['organization']==settings['organization'] else {}
+        snap=s.invoice_snapshot(c,d) if d['client'] else {'org':org,'payer':{}}
+    return s.with_contract(c,d,snap)
+
+def date(raw):
+    return '.'.join(reversed(raw[:10].split('-'))) if raw else ''
+
+def fields(s,c,d):
+    snap=parties(s,c,d)
     org=snap['org'];buyer=snap['payer']
-    _,tax,caption=printable_totals(d)
-    f=dict(zip(FIXED,[
+    net,tax,caption=printable_totals(d,org)
+    company=describe(dict(org,name=d['organization']))
+    other=describe(buyer) if buyer else ''
+    supplier,customer=(other,company) if d['kind'] in ('purchase','supplier_invoice','accept','supplier_return','outgoing') else (company,other)
+    meta=d.get('shipping',{})
+    missing=[title for key,title in [('inn','ИНН'),('bank_name','банк'),('bank_bik','БИК'),('bank_account','расчётный счёт')] if not org.get(key)]
+    mode={'added':'НДС сверх цены','included':'НДС в цене','without':'Без НДС'}.get(d.get('vat_mode'),'Режим НДС не указан')
+    if caption=='Без НДС':mode=caption
+    values=[
         f"{d['num']:05}",'.'.join(reversed(d['date'][:10].split('-'))),s.TITLES[d['kind']],d['organization'],
         *(org.get(k,'') for k in ('inn','kpp','bank_name','bank_bik','bank_account','bank_corr','legal_address')),
         *(buyer.get(k,'') for k in ('name','inn','kpp','legal_address')),
-        d['warehouse'],d['address'],d['comment'],snap.get('basis',''),snap.get('contract',''),Decimal(d['total'])/100,
-        '' if tax is None else caption if caption=='Без НДС' else Decimal(tax)/100,amount_in_words(d['total'])]))
+        d['warehouse'],d['address'],d['comment'],meta.get('basis_override') or snap.get('basis',''),snap.get('contract',''),Decimal(d['total'])/100,
+        '' if tax is None else caption if caption=='Без НДС' else Decimal(tax)/100,amount_in_words(d['total']),
+        meta.get('shipper_override') or supplier,meta.get('buyer_receiver_override') or (describe(snap['consignee']) if snap.get('consignee') else customer),
+        supplier,customer,org.get('director',''),org.get('accountant',''),
+        *(meta.get(k,'') for k in ('released_by','accepted_by','received_by')),
+        date(d.get('due')),*(d.get(k,'') for k in ('target','purpose','incoming_no','project','channel')),
+        '' if net is None else Decimal(net)/100,mode,len(d['items']),
+        'Не заполнены реквизиты для оплаты: '+', '.join(missing) if missing else '',
+        format(Decimal(d['total'])/100,'.2f').replace('.',','),
+        mode if tax is None or caption=='Без НДС' else 'В т. ч. НДС '+format(Decimal(tax)/100,'.2f').replace('.',',')+' руб.']
+    stamp=s.times()
+    values.extend([date(stamp)+' '+stamp[11:16],Decimal(sum(x['qty'] for x in d['items']))/1000])
+    return dict(zip(FIXED,values)),org
+
+def render(s,c,d,ident=None,*,raw=None):
+    if d['kind'] in ('shipment','return') and (not d['posted'] or d['status']=='cancel'):
+        raise s.Bad('Сначала проведите документ.')
+    if raw is None:
+        t=c.execute('select * from templates where id=? and active=1 and kind=?',(ident,d['kind'])).fetchone()
+        if not t:raise s.Bad('Выберите активный шаблон этого документа.')
+        raw=t['file']
+    source,repeat,widths,landscape,styles,vertical=parse(raw)
+    f,org=fields(s,c,d)
+    items=d['items']
+    if repeat and any('{{Ячейка}}' in str(v) for _,v,_,_ in source[repeat][1]):
+        def slot_key(item):
+            slot=item.get('slot','').casefold()
+            return (not slot,[int(p) if p.isdecimal() else p for p in re.split(r'(\d+)',slot)])
+        items=sorted(items,key=slot_key)
     rows,merged,row=sheet_builder()
+    header=max(1,(repeat or 2)-1)
+    header_start=header
+    spans={}
+    for left,first,right,last in vertical:
+        shift=len(d['items'])-1 if repeat and first>repeat else 0
+        merged.append(f'<mergeCell ref="{left}{first+shift}:{right}{last+shift}"/>')
+        spans[left,first]=(right,sum(source.get(i,(15,[]))[0] for i in range(first+1,last+1)))
+        if last==header:header_start=min(header_start,first)
     def sub(v,fields):
         if not isinstance(v,str):return v
         m=TOKEN.fullmatch(v)
         return fields[m[1]] if m else TOKEN.sub(lambda m:str(fields[m[1]]),v)
     for n in range(1,max(source)+1):
         height,cells=source.get(n,(15,[]))
-        for i,x in enumerate(d['items'] if repeat==n else [None],1):
+        for i,x in enumerate(items if repeat==n else [None],1):
             values=f.copy()
             if x:
-                _,rate,vat=printable_line(d,x)
+                net,rate,vat=printable_line(d,x,org)
+                name=x['name']
+                if x['discount']:name+=' (скидка '+str(Decimal(x['discount'])/100).replace('.',',')+'%)'
+                if rate and rate!='Без НДС':name+=' (НДС '+rate+')'
                 values.update(zip(LINE,[i,x['name'],x['sku'],x['unit'],Decimal(x['qty'])/1000,Decimal(x['price'])/100,
-                    Decimal(x['discount'])/100,rate,'' if vat is None else Decimal(vat)/100,Decimal(x['total'])/100]))
-            row(height,[(a,sub(v,values),style,end) for a,v,style,end in cells])
-    data=styled_workbook(rows,merged,widths,max(1,(repeat or 2)-1),'Документ',s.workbook,landscape,chr(64+len(widths)))
-    out=BytesIO()
-    with zipfile.ZipFile(BytesIO(data)) as original, zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-        for path in original.namelist():
-            z.writestr(path,styles if path=='xl/styles.xml' else original.read(path))
-    return out.getvalue()
+                    Decimal(x['discount'])/100,rate,'' if vat is None else Decimal(vat)/100,Decimal(x['total'])/100,
+                    '' if net is None else Decimal(net)/100,x.get('okei',''),x.get('package',''),
+                    *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
+                    x.get('barcode',''),x.get('slot','')]))
+            filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
+            actual=height
+            for (a,val,style,end),(_,original,_,_) in zip(filled,cells):
+                if isinstance(val,str) and isinstance(original,str) and TOKEN.search(original):
+                    right,extra=spans.get((a,n),(end or a,0))
+                    width=max(1,sum(widths[ord(a)-65:ord(right)-64])*.88)
+                    count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
+                    if count>1:actual=max(actual,min(408,14*count+6-extra))
+            row(actual,filled)
+    return styled_workbook(rows,merged,widths,header_start,'Документ',s.workbook,landscape,
+                           chr(64+len(widths)),header,styles)

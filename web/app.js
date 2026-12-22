@@ -14,7 +14,7 @@ const groups={
 };
 const companyReq=[['inn','ИНН',12],['kpp','КПП',9],['legal_address','Юридический адрес'],['bank_name','Банк'],['bank_bik','БИК',9],['bank_corr','Корреспондентский счёт',20],['bank_account','Расчётный счёт',20],['director','Руководитель'],['accountant','Главный бухгалтер']];
 const shipmentFields=[['division','Подразделение'],['carrier_notes','Транспортная накладная (номер и дата)'],['basis_override','Основание для печати'],['shipper_override','Грузоотправитель (если отличается)'],['buyer_receiver_override','Грузополучатель (если отличается)'],['seller_okpo','ОКПО поставщика'],['payer_okpo','ОКПО плательщика'],['receiver_okpo','ОКПО грузополучателя'],['released_by','Отпуск груза произвёл'],['accepted_by','Груз принял'],['received_by','Груз получил'],['authority','Доверенность'],['attachments','Приложения']];
-const shipmentLineFields=[['okei','ОКЕИ'],['package','Упаковка'],['per_package','Кол-во в месте'],['packages','Мест'],['gross_mass','Брутто, кг']];
+const shipmentLineFields=[['okei','ОКЕИ'],['package','Упаковка'],['per_package','Кол-во в месте'],['packages','Мест'],['gross_mass','Брутто, кг'],['slot','Ячейка']];
 const reqFields=(fields,values,prefix='')=>fields.map(([id,text,max])=>'<label>'+text+' <input name="'+prefix+id+'" '+(max?'inputmode="numeric" maxlength="'+max+'"':'')+' value="'+esc(values?.[id]||'')+'"></label>').join('');
 const paths={company:'M3 19V7h18v12z M8 7V4h8v3 M3 11h18',purchases:'M3 6h2l2 10h12l2-7H6 M8 20h1m8 0h1',sales:'M5 8h14l2 13H3Z M9 9V5a3 3 0 0 1 6 0v4',goods:'M3 5h18v14H3z M9 5v5h6V5 M6 16h6',people:'M7 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6 M2 20v-3a5 5 0 0 1 10 0v3 M17 9a3 3 0 1 0 0-6 M14 13a5 5 0 0 1 8 4v3',stock:'M3 8l9-5 9 5v13H3z M7 21V12h10v9 M7 16h10',payment:'M2 5h20v14H2z M2 9h20 M5 15h5'};
 const heads=[['Моя компания','company'],['Закупки','purchases'],['Продажи','sales'],['Товары','goods'],['CRM','people'],['Склад','stock'],['Деньги','payment'],['Розница','sales'],['Онлайн-торговля','goods'],['Производство','stock']];
@@ -165,6 +165,17 @@ function board(all){
  return '<div class="bar">'+btn('prev','Предыдущий')+'<strong>'+esc(first.toLocaleDateString('ru',{month:'long',year:'numeric'}))+'</strong>'+btn('next','Следующий')+btn('today','Сегодня')+'<span>По плановой дате отгрузки</span></div><div class="scroll">'+days+'</div></div></div><h2>Без даты отгрузки</h2><div class="bar unscheduled">'+all.filter(x=>!x.due).map(cards).join('')+'</div>';
 }
 let visible=[];
+async function exportJournal(print){
+ const rows=visible.filter(d=>!selection.size||selection.has(d.id)).map(({id,rev})=>({id,rev}));
+ if(!rows.length)throw Error('Нет документов для печати.');
+ const payload={kind:section,rows};
+ if(print){printGrid(await api('/api/journal-print',payload),'journal');return}
+ const response=await fetch('/api/journal-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+ if(!response.ok)throw Error((await response.json()).error||'Не удалось получить журнал.');
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(await response.blob());a.download=payload.kind+'-journal.xlsx';
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
 function listDocs(){
  const title=(groups[active]||[]).find(([v])=>v===section)?.[1]||db.titles[section];
  const order=section==='order',counts=new Map();
@@ -173,18 +184,22 @@ function listDocs(){
  all.sort((a,b)=>sign*compare(a[sortKey],b[sortKey]));
  visible=all;selection=new Set(all.filter(d=>selection.has(d.id)).map(d=>d.id));
  document.title=title+' · ESKA Новая';
+ const journal=db.layoutInfo&&(order||section==='return');
+ const journalTitle=order?'Список заказов':'Список возвратов';
+ const exportMenu=journal&&all.length?menu('Печать',btn('journal-export',journalTitle+' · Excel')+btn('journal-print','Распечатать список')+
+   '<small>'+(selection.size?'Выбрано '+selection.size:'Все строки по фильтру · '+all.length)+'</small>'):'';
  const toolbar='<div class="bar"><h1>'+esc(title)+'</h1>'+(!isPayment(section)&&!['return','supplier_return'].includes(section)?btn('new','+ '+esc(db.titles[section]),'primary'):'')+
  btn('filters','Фильтр'+(Object.values(criteria).filter(Boolean).length?' •':''),filtersOn?'chosen':'')+'<input id="quick-search" placeholder="Номер или комментарий" aria-label="Номер или комментарий" value="'+esc(query)+'">'+btn('search','Найти')+'<span class="spacer"></span>'+
- (order?Object.entries({list:'Список',board:'Канбан',calendar:'Календарь'}).map(([k,v])=>btn('mode',v,view===k?'chosen':'','data-view="'+k+'"')).join(''):'')+'</div>'+filters();
+ (order?Object.entries({list:'Список',board:'Канбан',calendar:'Календарь'}).map(([k,v])=>btn('mode',v,view===k?'chosen':'','data-view="'+k+'"')).join(''):'')+(!order||view==='list'?exportMenu:'')+'</div>'+filters();
  if(order&&view!=='list')return toolbar+board(all);
  const cols={num:'Номер',date:'Дата и время',customer:'Контрагент',organization:'Организация',total:'Сумма',...(order?{billed:'Выставлено счетов',paid:'Оплачено',shipped:'Отгружено',reserved_qty:'Зарезервировано',due:'План. отгрузка'}:{}),state:'Статус',comment:'Комментарий'};
  const nums=['total','paid','shipped','billed','reserved_qty'];
  const format=(k,v)=>k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
  const selected=all.filter(x=>selection.has(x.id));
  const batch=order&&selected.length?'<div class="bar batch">Выбрано '+selected.length+' · '+money(selected.reduce((n,x)=>n+x.total,0))+' ₽ <select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус')+btn('uncheck','Снять выделение')+'</div>':'';
- return toolbar+batch+'<div class="scroll"><table class="journal"><thead><tr>'+(order?'<th><input type="checkbox" aria-label="Выбрать все" id="check-all" '+(all.length&&selected.length===all.length?'checked':'')+'></th>':'')+Object.entries(cols).map(([k,t])=>'<th>'+btn('sort',t+(k===sortKey?(sign>0?' ▴':' ▾'):''),'sort','data-sort="'+k+'"')+'</th>').join('')+'</tr></thead><tbody>'+
- all.map(d=>'<tr data-doc="'+d.id+'" class="'+(selection.has(d.id)?'selected':'')+'">'+(order?'<td><input aria-label="Выбрать '+pad(d.num)+'" type="checkbox" data-mark="'+d.id+'" '+(selection.has(d.id)?'checked':'')+'></td>':'')+Object.keys(cols).map(k=>'<td class="'+(nums.includes(k)?'money':'')+'">'+(k==='num'?openButton(d):k==='state'?'<span class="tag '+d.status+'">'+esc(d.state)+'</span>':format(k,d[k]))+'</td>').join('')+'</tr>').join('')+
- '</tbody><tfoot><tr>'+(order?'<td></td>':'')+Object.keys(cols).map(k=>'<td class="money">'+(k==='num'?'Всего '+all.length:nums.includes(k)?format(k,all.reduce((s,d)=>s+d[k],0)):'')+'</td>').join('')+'</tr></tfoot></table></div>'+(all.length?'':'<p class="empty">'+(isPayment(section)?'Создайте платёж из документа-основания.':['return','supplier_return'].includes(section)?'Создайте возврат из отгрузки или приёмки.':'Документы не найдены')+'</p>');
+ return toolbar+batch+'<div class="scroll"><table class="journal"><thead><tr>'+((order||journal)?'<th><input type="checkbox" aria-label="Выбрать все" id="check-all" '+(all.length&&selected.length===all.length?'checked':'')+'></th>':'')+Object.entries(cols).map(([k,t])=>'<th>'+btn('sort',t+(k===sortKey?(sign>0?' ▴':' ▾'):''),'sort','data-sort="'+k+'"')+'</th>').join('')+'</tr></thead><tbody>'+
+ all.map(d=>'<tr data-doc="'+d.id+'" class="'+(selection.has(d.id)?'selected':'')+'">'+((order||journal)?'<td><input aria-label="Выбрать '+pad(d.num)+'" type="checkbox" data-mark="'+d.id+'" '+(selection.has(d.id)?'checked':'')+'></td>':'')+Object.keys(cols).map(k=>'<td class="'+(nums.includes(k)?'money':'')+'">'+(k==='num'?openButton(d):k==='state'?'<span class="tag '+d.status+'">'+esc(d.state)+'</span>':format(k,d[k]))+'</td>').join('')+'</tr>').join('')+
+ '</tbody><tfoot><tr>'+((order||journal)?'<td></td>':'')+Object.keys(cols).map(k=>'<td class="money">'+(k==='num'?'Всего '+all.length:nums.includes(k)?format(k,all.reduce((s,d)=>s+d[k],0)):'')+'</td>').join('')+'</tr></tfoot></table></div>'+(all.length?'':'<p class="empty">'+(isPayment(section)?'Создайте платёж из документа-основания.':['return','supplier_return'].includes(section)?'Создайте возврат из отгрузки или приёмки.':'Документы не найдены')+'</p>');
 }
 async function changeOrders(rows,values){
  await api('/api/orders',{rows:rows.map(({id,rev})=>({id,rev})),...values});await refresh();selection.clear();render();notice('Заказы обновлены');
@@ -236,7 +251,7 @@ function editDeal(d){
  '<label>Условия оплаты и начало срока поставки<textarea name="terms" rows="4" maxlength="3000">'+esc(t.terms)+'</textarea></label><p class="muted">Проект для согласования. Состав и реквизиты фиксируются при создании договора.</p>');
 }
 function createInline(type){
- modal(type==='catalog'?'Новый товар':'Новый контрагент',type,'<label>Наименование<input required name="name" maxlength="200"></label>'+(type==='catalog'?'<label>Артикул<input name="sku"></label><div class="pair"><label>Единица<input name="unit" value="шт"></label><label>Цена продажи<input name="price" value="0" type="number" min="0" step="0.01"></label></div>':'<label>Адрес доставки<input name="address"></label>'+reqFields(companyReq.slice(0,3),{})));
+ modal(type==='catalog'?'Новый товар':'Новый контрагент',type,'<label>Наименование<input required name="name" maxlength="200"></label>'+(type==='catalog'?'<label>Артикул<input name="sku"></label><label>Штрихкод<input name="barcode" maxlength="100"></label><div class="pair"><label>Единица<input name="unit" value="шт"></label><label>Цена продажи<input name="price" value="0" type="number" min="0" step="0.01"></label></div>':'<label>Адрес доставки<input name="address"></label>'+reqFields(companyReq.slice(0,3),{})));
 }
 function mergeLines(){
  const map=new Map();
@@ -370,11 +385,11 @@ function linked(){
 }
 function shipmentDetails(d){
  const box=d.shipping||{}, line=d.items||[];
- return '<details class="formbox"><summary>Реквизиты для ТОРГ-12</summary><p class="muted">Укажите только известные значения. Остальные поля остаются пустыми.</p><div class="fields">'+
+ return '<details class="formbox"><summary>Реквизиты для ТОРГ-12 и сборочного листа</summary><p class="muted">Укажите только известные значения. Остальные поля остаются пустыми.</p><div class="fields">'+
  shipmentFields.map(([key,title])=>label(title,'<input data-ship="'+key+'" value="'+esc(box[key]||'')+'">')).join('')+
  '</div><div class="scroll"><table class="journal"><thead><tr><th>Товар</th>'+shipmentLineFields.map(([,title])=>'<th>'+title+'</th>').join('')+'</tr></thead><tbody>'+
  line.map((x,j)=>'<tr data-line="'+j+'"><td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.name||'Позиция '+(j+1))+'</td>'+shipmentLineFields.map(([key,title])=>{
-   const tail=['okei','package'].includes(key)?'':' type="number" step="0.001" min="0"';
+   const tail=key==='slot'?' maxlength="100"':['okei','package'].includes(key)?'':' type="number" step="0.001" min="0"';
    return '<td><input data-p="'+key+'" aria-label="'+title+' позиции '+(j+1)+'" value="'+esc(x[key]??'')+'"'+tail+'></td>';
  }).join('')+'</tr>').join('')+'</tbody></table></div></details>';
 }
@@ -387,14 +402,19 @@ function updDetails(d){
 }
 async function printForm(d,type){
  const grid=await api('/api/docs/'+d.id+'/print-'+type);
+ printGrid(grid,type);
+}
+function printGrid(grid,type){
  const wrap=document.createElement('table');
- wrap.className='excel-paper '+(grid.widths.length>10?'narrow':'');
+ wrap.className='excel-paper '+(['movement','picking'].includes(type)?'movement':grid.widths.length>10?'narrow':'');
  const cols=document.createElement('colgroup');
  for(const w of grid.widths){const c=document.createElement('col');c.setAttribute('width',w+'%');cols.append(c)}
  wrap.append(cols);
+ const head=type==='journal'?wrap.createTHead():null;
  const tbody=wrap.createTBody();
- for(const cells of grid.rows){
-  const row=tbody.insertRow();
+ for(const [index,cells] of grid.rows.entries()){
+  if(type==='movement'&&!cells.length&&grid.rows[index-1]?.some(c=>c[0]===3))continue;
+  const row=(head&&index<3?head:tbody).insertRow();
   if(!cells.length){const td=row.insertCell();td.colSpan=grid.widths.length;td.textContent=' '}
   for(const [style,span,txt] of cells){
    const td=row.insertCell();td.className='s'+style;td.colSpan=span;td.textContent=txt;
@@ -416,7 +436,13 @@ function doc(){
  const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a><a class="btn" href="/api/docs/'+d.id+'/portrait-xlsx" download data-saved-export>ТОРГ-12 · книжная A4</a>':'';
  const updPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/upd-xlsx" download data-saved-export>УПД · проект Excel</a>':'';
  const extraPrint=(deal?btn('print-deal','Печатать договор','','data-id="'+deal.source+'"'):'')+(specPrint?btn('print-spec','Печатать спецификацию'):'')+(updPrint?btn('print-upd','Печатать проект УПД'):'');
- const printMenu=customPrint(d)+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>';
+ const canPrint=!['shipment','return'].includes(k)||(d.posted&&d.status!=='cancel');
+ const movement=db.layoutInfo&&canPrint&&['shipment','return'].includes(k)
+  ?'<a class="btn" href="/api/docs/'+d.id+'/movement-xlsx" download data-saved-export>'+(k==='shipment'?'Расходная накладная':'Возврат покупателя')+' · Excel</a>'+(k==='shipment'?btn('print-movement','Печатать расходную накладную'):''):'';
+ const picking=db.layoutInfo&&canPrint&&k==='shipment'
+  ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
+ const setup=db.layoutInfo?btn('layout-open','Настроить...')+'<a class="btn" href="/api/layout-example/'+k+'" download>Скачать основу</a>':'';
+ const printMenu=(canPrint?customPrint(d):'')+movement+picking+(deal?dealLink(deal):'')+orderPrint+updPrint+invoicePrint+specPrint+waybillPrint+btn('print','Печатная форма')+extraPrint+'<a class="btn" href="/api/docs/'+d.id+'/xlsx" download data-saved-export>'+(['order','invoice'].includes(k)?'Скачать данные XLSX':'Скачать XLSX')+'</a>'+setup;
  return '<div class="bar draftbar">'+btn('save','Сохранить','primary')+btn('save-print','Сохранить и распечатать')+btn('close','Закрыть')+(children?menu('Создать документ',children):'')+(d.id?menu('Печать',printMenu):'')+'</div>'+
  '<div class="hline"><h1>'+esc(title)+' № '+(d.num?pad(d.num):'')+'</h1><label>от '+inField('date','datetime-local')+'</label>'+
  (k==='order'||k==='invoice'?'<span class="badge pos">'+(d.paid>0?(d.paid>=d.total?'Оплачено':'Частично оплачено'):'Не оплачено')+'</span>':'')+
@@ -454,7 +480,7 @@ function directory(){
  const isCat=section!=='clients', isStock=section==='stock', list=isCat?db.catalog:db.clients;
  const make=section==='catalog'?catalogForm:clientForm, rec=section==='clients'&&clientForm&&clientForm.id?clientForm:{};
  const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
- (isCat?'<label>Артикул <input name="sku"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
+ (isCat?'<label>Артикул <input name="sku"></label><label>Штрихкод <input name="barcode" maxlength="100"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
  return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>')+'</div>'+show+
  '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
@@ -505,23 +531,35 @@ async function applyImport(form){
  const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates,update_only:!!values.update_only});
  await refresh();importBox.close();render();notice('Импорт завершён: создано '+result.created+', обновлено '+result.updated+', пропущено '+result.skipped);
 }
+let layoutKind='order',layoutOrigin=null;
+function versionLinks(t){
+ const current='<a href="/api/layouts/'+t.id+'" download>Скачать</a> · Версия '+t.version;
+ const attrs='data-id="'+t.id+'" data-rev="'+t.rev+'"';
+ const older=Array.from({length:t.version-1},(_,i)=>t.version-1-i).map(n=>
+  '<p><a download href="/api/layouts/'+t.id+'/'+n+'">Версия '+n+'</a> '+btn('layout-restore','Восстановить','',attrs+' data-version="'+n+'"')+'</p>').join('');
+ return current+'<details><summary>Версии</summary><form class="replace-layout" '+attrs+'><input required type="file" name="file" accept=".xlsx" aria-label="Новая версия">'+
+  '<button>Загрузить новую версию</button></form>'+older+'</details>';
+}
 function layouts(){
  const info=db.layoutInfo||{fixed:[],line:[],templates:[]};
  if(!db.layoutInfo)return '<h1>Печатные формы</h1><p>Загрузка макетов доступна в локальной сборке.</p>';
  const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
- return '<div class="bar"><h1>Печатные формы</h1><a class="btn" href="/api/layout-example" download>Скачать образец XLSX</a></div>'+
- '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(db.titles),'order')+'</select></label>'+
+ return '<div class="bar"><h1>Печатные формы</h1>'+(layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(db.titles),layoutKind)+'</select></label>'+
+ '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+
+ (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 26 столбцов и 400 строк, файл до 700 КБ. Используйте текст и горизонтальные объединения. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div><p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div></details>'+
- simpleTable(['Вид документа','Шаблон','Исходный файл','Доступность в меню печати'],info.templates.map(t=>[esc(db.titles[t.kind]),esc(t.title),'<a href="/api/layouts/'+t.id+'" download>Скачать</a>',btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 26 столбцов и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать строку товаров. Формулы, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(info.fixed)+'</div>'+(isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>')+'</details>'+
+ simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map(t=>[esc(db.titles[t.kind]),esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
 const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
 async function uploadLayout(form){
  const obj=Object.fromEntries(new FormData(form));
+ if(form.classList.contains('replace-layout'))Object.assign(obj,{action:'replace',id:form.dataset.id,rev:form.dataset.rev});
  if(obj.file.size>700000)throw Error('Размер шаблона превышает 700 КБ');
  const bytes=new Uint8Array(await obj.file.arrayBuffer());let str='';
  for(let i=0;i<bytes.length;i+=16000)str+=String.fromCharCode(...bytes.subarray(i,i+16000));
- await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice('Шаблон добавлен в меню печати');
+ await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice(obj.id?'Новая версия сохранена':'Шаблон добавлен в меню печати');
 }
 
 function settings(){
@@ -534,6 +572,7 @@ function render(){
 }
 function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
+ if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
  if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
@@ -549,7 +588,7 @@ function onInput(e){
   item[prop]=t.value;
   if(prop==='product'){
    const p=db.catalog.find(x=>x.id===Number(t.value));
-   if(p){item.price=String(p.price/100);item.vat_rate='';}
+   if(p){item.price=String(p.price/100);item.vat_rate='';item.slot='';}
    render();return;
   }
   const cell=$('[data-line-sum="'+i+'"]');if(cell)cell.textContent=money(line(item));
@@ -570,10 +609,20 @@ document.addEventListener('click',async e=>{
   else if(a==='new'){openedPage=section;draft=empty(section);snapshot=JSON.stringify(draft);detail='items';err='';render();}
   else if(a==='open')await openDoc(b.dataset.id);
   else if(a==='close')go(draft?.kind||openedPage||section);
+  else if(a==='layout-open'){
+   if(dirty()){notice('Сначала сохрани изменения.');return}
+   layoutKind=draft.kind;layoutOrigin=draft.id;go('layouts','Моя компания');
+  }
+  else if(a==='layout-return'){const id=layoutOrigin;await openDoc(id);layoutOrigin=null}
+  else if(a==='layout-restore'){
+   pending=true;await api('/api/layouts',{action:'restore',id:b.dataset.id,rev:b.dataset.rev,version:b.dataset.version});
+   await refresh();render();notice('Версия восстановлена. Предыдущий макет сохранён.');
+  }
   else if(a==='layout-toggle'){pending=true;await api('/api/layouts',{id:b.dataset.id,rev:b.dataset.rev});await refresh();render()}
   else if(a==='mode'){view=b.dataset.view;render()}
   else if(a==='sort'){sign=sortKey===b.dataset.sort?-sign:1;sortKey=b.dataset.sort;render()}
   else if(a==='uncheck'){selection.clear();render()}
+  else if(a==='journal-export'||a==='journal-print'){pending=true;await exportJournal(a==='journal-print')}
   else if(a==='change-status'){pending=true;await changeOrders(visible.filter(d=>selection.has(d.id)),{status:$('#batch-status').value})}
   else if(['today','prev','next'].includes(a)){
    const [y,m]=month.split('-').map(Number);
@@ -611,11 +660,11 @@ document.addEventListener('click',async e=>{
   else if(a==='save'){
    pending=true;err='';b.disabled=true;await ensureSaved();notice('Документ сохранён');render();
   }
-  else if(['print','save-print','print-deal','print-spec','print-upd'].includes(a)){
+  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
    if(dirty()){notice('Сначала сохрани изменения.');return;}
    const d=draft;
-   const name=({'print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
+   const name=({'print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
    if(name){pending=true;await printForm(a==='print-deal'?docsById(b.dataset.id):d,name);return}
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
@@ -626,7 +675,7 @@ document.addEventListener('click',async e=>{
 });
 main.addEventListener('submit',async e=>{
  const formId=e.target.getAttribute('id');
- if(formId==='layout-form'){
+ if(formId==='layout-form'||e.target.classList.contains('replace-layout')){
   e.preventDefault();if(pending)return;pending=true;
   try{await uploadLayout(e.target)}catch(ex){notice(ex.message)}finally{pending=false}
   return;

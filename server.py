@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import sys, workflow, templates, import_export
+import sys, workflow, templates, import_export, journal_print
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -220,12 +220,13 @@ def make(c,p):
    total+=line
    if total>10**15:raise Bad('Итоговая сумма документа слишком велика.')
    rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
-   lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
+   lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],barcode=pr['barcode'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
    if kind in VAT_KINDS:lines[-1].update(vat_rate=rate,net=net,vat=vat)
    if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and not any((old_line['product'],old_line['price'],old_line['discount'],old_line.get('vat_rate',''))==(pid,price,disc,rate) for old_line in basis['items']):
     raise Bad('Цена, скидка и ставка НДС должны совпадать со строкой основания.')
    if kind=='shipment':
     z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
+    z['slot']=txt(a,'slot',100)
     for key in ('per_package','packages','gross_mass'):
      z[key]=None if a.get(key) in (None,'') else positive(a[key],1000)
 
@@ -390,6 +391,12 @@ def waybill_export(c,d,portrait=False):
 def upd_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':raise Bad('Проект УПД можно выгрузить только из проведённой отгрузки.')
  return upd_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
+def movement_export(c,d):
+ if d['kind'] not in ('shipment','return'):raise Bad('Выберите отгрузку или возврат покупателя.')
+ return templates.render(app,c,d,raw=templates.example(workbook,d['kind']))
+def picking_export(c,d):
+ if d['kind']!='shipment':raise Bad('Сборочный лист формируется из отгрузки.')
+ return templates.render(app,c,d,raw=templates.example(workbook,'picking'))
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -426,6 +433,11 @@ def main():
       if not 0<n<=1000000:return self.result({'error':'Слишком большой запрос.'},413)
       p=json.loads(self.rfile.read(n)); 
       if not isinstance(p,dict):raise Bad('Некорректный запрос.')
+      if path in ('/api/journal-xlsx','/api/journal-print'):
+       c.execute('begin')
+       raw=journal_print.report(app,c,p)
+       if path=='/api/journal-print':return self.result(workflow.print_grid(raw))
+       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':'attachment; filename="journal.xlsx"'})
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
@@ -439,7 +451,7 @@ def main():
        elif path=='/api/catalog':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
-        r={'id':c.execute('insert into catalog(name,sku,unit,price) values(?,?,?,?)',(name,txt(p,'sku',70),txt(p,'unit',20) or 'шт',positive(p.get('price',0),100))).lastrowid}
+        r={'id':c.execute('insert into catalog(name,sku,unit,price,barcode) values(?,?,?,?,?)',(name,txt(p,'sku',70),txt(p,'unit',20) or 'шт',positive(p.get('price',0),100),txt(p,'barcode',100))).lastrowid}
        elif path=='/api/clients':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
@@ -472,13 +484,28 @@ def main():
       kind=path.split('/')[-1]
       raw=import_export.example(app,kind) if path.startswith('/api/import-example/') else import_export.export(app,c,kind)
       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{kind}.xlsx"'})
-     if path=='/api/layout-example' or path.startswith('/api/layouts/'):
+     if path=='/api/layout-example' or path.startswith(('/api/layouts/','/api/layout-example/')):
+      filename='eska-template'
       if path=='/api/layout-example':raw=templates.example(workbook)
+      elif path.startswith('/api/layout-example/'):
+       kind=path[len('/api/layout-example/'):]
+       if kind not in TITLES and kind!='picking':raise Bad('Неизвестный вид документа.')
+       raw=templates.example(workbook,kind)
+       filename+='-'+kind
       else:
-       row=c.execute('select file from templates where id=?',(parse_id(path.split('/')[-1]),)).fetchone()
-       if not row:raise Bad('Макет не найден.')
-       raw=row[0]
-      return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':'attachment; filename="eska-template.xlsx"'})
+       parts=path.split('/')
+       ident=parse_id(parts[3])
+       if len(parts)==5:
+        version=parse_id(parts[4])
+        raw=templates.previous(app,c,ident,version)
+        filename+=f'-{ident}-v{version}'
+       elif len(parts)==4:
+        row=c.execute('select file from templates where id=?',(ident,)).fetchone()
+        if not row:raise Bad('Макет не найден.')
+        raw=row[0]
+        filename+=f'-{ident}'
+       else:raise Bad('Макет не найден.')
+      return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{filename}.xlsx"'})
      if path=='/api/data':
       c.execute('begin');h=settings(c);rows=documents(c);reserved,by_order=warehouse_state(rows);totals={}
       phys=stock(c,rows)
@@ -492,7 +519,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=[dict(x) for x in c.execute('select id,title,kind,rev,active from templates order by id desc')]),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,layoutInfo=dict(fixed=templates.FIXED,line=templates.LINE,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)
@@ -509,8 +536,12 @@ def main():
        return self.send(workflow.contract_book(app,c,d['id']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="contract-{d["id"]}.xlsx"'})
       if len(parts)==5 and parts[4]=='portrait-xlsx':
        return self.send(waybill_export(c,d,True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="torg12-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4]=='picking-xlsx':
+       return self.send(picking_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="picking-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4]=='movement-xlsx':
+       return self.send(movement_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4].startswith('print-'):
-       reports={'order':order_export,'invoice':invoice_export,'spec':specification_export,'waybill':lambda c,d:waybill_export(c,d,True),'upd':upd_export,'contract':lambda c,d:workflow.contract_book(app,c,d['id'])}
+       reports={'picking':picking_export,'movement':movement_export,'order':order_export,'invoice':invoice_export,'spec':specification_export,'waybill':lambda c,d:waybill_export(c,d,True),'upd':upd_export,'contract':lambda c,d:workflow.contract_book(app,c,d['id'])}
        name=parts[4][6:]
        if name not in reports:raise Bad('Нет печатной формы.')
        return self.result(workflow.print_grid(reports[name](c,d)))

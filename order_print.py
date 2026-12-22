@@ -91,10 +91,10 @@ def order_workbook(d, client, base_workbook):
     row(24,[('A','Итого к оплате: '+amount_in_words(d['total']),1,'J')])
     if has_discount:row(18,[('A','Итог включает скидки, указанные в строках.',10,'J')])
     if d.get('comment'):row(min(105,max(26,math.ceil(len(d['comment'])/115)*15)),[('A','Комментарий: '+d['comment'],10,'J')])
-    widths=(6,3.3,25,4.5,7.7,5.5,11,9,10,14)
+    widths=tuple(w/256 for w in (1499,841,8813,1133,1974,1389,2486,2230,2304,2889))
     return styled_workbook(rows,merged,widths,hdr,"Заказ",base_workbook)
 
-def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J"):
+def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,last="J",header_end=None,styles=None):
     cols=''.join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i,w in enumerate(widths,1))
     sh=('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
@@ -113,8 +113,8 @@ def styled_workbook(rows,merged,widths,hdr,title,base_workbook,landscape=False,l
                 if member=='[Content_Types].xml':body=body.replace('</Types>',override+'</Types>')
                 if member=='xl/workbook.xml':
                     body=body.replace('name="Документ"',f'name="{title}"')
-                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:${last}${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${hdr}</definedName></definedNames>"""
+                    names=f"""<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'{title}'!$A$1:${last}${len(rows)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'{title}'!${hdr}:${header_end or hdr}</definedName></definedNames>"""
                     body=body.replace('</workbook>',names+'</workbook>')
             out.writestr(member,body)
-        out.writestr('xl/styles.xml',_styles())
+        out.writestr('xl/styles.xml',styles if styles is not None else _styles())
     return output.getvalue()
