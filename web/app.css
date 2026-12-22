@@ -89,9 +89,11 @@ button.chosen{color:white;background:#236d95;border-color:#1e6389}
  #paper .packet-copy.wide-page{page:journalSheet}
  #paper .packet-copy .custom{font-size:8pt}
  @page journalSheet{size:A4 landscape;margin:10mm}
- #paper:has(> table thead),#paper .journal-layout.wide-page{page:journalSheet}
+ #paper:has(> table thead),#paper .journal-layout.wide-page,#paper .custom-layout.wide-page{page:journalSheet}
  #paper .journal-layout .custom{font-size:8pt}
- #paper .journal-layout table:first-child:not(:last-child){break-after:avoid}
+ #paper .journal-layout table:first-child:not(:last-child),#paper .print-intro{break-after:avoid}
+ #paper .excel-paper.manual-page{break-before:page}
+ #paper .excel-paper.print-intro+.waybill{break-before:auto}
  #paper .excel-paper thead{display:table-header-group}
  #paper .excel-paper{font:10pt Arial,sans-serif;table-layout:fixed;width:100%;border-collapse:collapse}
  #paper .excel-paper.narrow{font-size:7.5pt}

@@ -785,20 +785,25 @@ function printTables(grid,type){
    }
    return table;
   });
-  if(type==='journal'){
+  if(type==='journal'||type.startsWith('layout-')){
    const table=sheets[0];
    const group=document.createElement('div');
-   group.className='journal-layout '+(grid.landscape?'wide-page':'portrait-page');
+   group.className=(type==='journal'?'journal-layout ':'custom-layout ')+(grid.landscape?'wide-page':'portrait-page');
    if(grid.titles){
     const [first,last]=grid.titles, rows=Array.from(table.rows);
-    if(first>1){
+    if(first>1&&last<=rows.length){
      const intro=table.cloneNode(false);
+     intro.classList.add('print-intro');
      intro.append(table.querySelector('colgroup').cloneNode(true));
      intro.createTBody().append(...rows.slice(0,first-1));
      group.append(intro);
     }
-    table.createTHead().append(...rows.slice(first-1,last));
+    if(last<=rows.length){
+     const head=table.createTHead();head.append(...rows.slice(first-1,last));
+     for(const next of sheets.slice(1))next.append(head.cloneNode(true));
+    }
    }
+   for(const next of sheets.slice(1))next.classList.add('manual-page');
    group.append(...sheets);
    return [group];
   }
@@ -1004,7 +1009,7 @@ function tagDictionary(info){
  return '<details class="info"><summary>Формулы ${…} для шаблонов Excel ('+(data.fixed.length+data.line.length)+')</summary>'+
  '<p>Поддерживаемые формулы из открытой справки МойСклад. Вставляйте как текст ячейки, без знака =. Для дат задайте формат ячейки «Дата» в Excel.</p>'+
  tagList(rows(data.fixed))+
- (data.line.length?'<p>Поля позиции — в одной повторяемой строке. Можно использовать маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'.</p>'+tagList(rows(data.line)):'')+
+ (data.line.length?'<p>Одна строка повторяется автоматически. Для блока до 20 строк используйте маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'. Для блока маркеры размещаются в первой и последней строках с полями позиции либо в соседних пустых строках.</p>'+tagList(rows(data.line)):'')+
  '<p>Произвольные выражения и вложенные циклы не поддерживаются. XLS распознаётся как статический макет с разрешёнными тегами; формулы Excel выполнять нельзя.</p></details>'+
  '<details class="info" open><summary>Собственные теги ('+data.custom.length+')</summary>'+
  '<p>Создайте поле для выбранного вида документа. Значение вводится в карточке; значение по умолчанию относится только к новым документам. Имя и тип сохранённого поля не меняются, чтобы не нарушать старые макеты.</p>'+
@@ -1023,14 +1028,15 @@ function layouts(){
  return '<div class="bar"><h1>Печатные формы</h1>'+(journalOrigin?btn('journal-return','Вернуться к списку'):layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
  '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
+ (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
  '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали не должны пересекать повторяемую строку. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
- '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для позиций выделите одну строку. Она повторится для каждого товара.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+tagDictionary(info)+
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
+ '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для каждой позиции повторяется одна строка либо блок с явными маркерами цикла.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div>':''))+'</details>'+tagDictionary(info)+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
-const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>').join('');
+const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
 async function uploadLayout(form){
  const obj=Object.fromEntries(new FormData(form));
  if(form.classList.contains('replace-layout'))Object.assign(obj,{action:'replace',id:form.dataset.id,rev:form.dataset.rev});
@@ -1358,6 +1364,14 @@ document.addEventListener('click',async e=>{
   }
   else if(a==='save'){
    pending=true;err='';b.disabled=true;await ensureSaved();notice('Документ сохранён');render();
+  }
+  else if(a==='print-layout'){
+   if(dirty()){notice('Сначала сохрани изменения.');return}
+   const id=draft.id,rev=draft.rev,layout=b.dataset.id;
+   pending=true;
+   const grid=await api('/api/docs/'+id+'/print-layout-'+layout+'?rev='+rev+'&layoutRev='+b.dataset.rev);
+   if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте его заново.');
+   printGrid(grid,'layout-'+layout);
   }
   else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}

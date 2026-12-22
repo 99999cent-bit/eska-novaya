@@ -519,10 +519,10 @@ def main():
       kind=path.split('/')[-1]
       raw=import_export.example(app,kind) if path.startswith('/api/import-example/') else import_export.export(app,c,kind)
       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{kind}.xlsx"'})
-     if path.startswith('/api/layout-example-ms/'):
-      kind=path.rsplit('/',1)[1]
-      if kind not in TITLES:raise Bad('Неизвестный вид документа.')
-      return self.send(templates.jxls_example(workbook,kind),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-jxls-{kind}.xlsx"'})
+     if path.startswith(('/api/layout-example-ms/','/api/layout-example-block/')):
+      kind=path.rsplit('/',1)[1];block=path.startswith('/api/layout-example-block/')
+      if kind not in TITLES or block and kind in PAYMENTS:raise Bad('Неизвестный вид документа для этой основы.')
+      return self.send(templates.jxls_example(workbook,kind,block),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-jxls-{"block-" if block else ""}{kind}.xlsx"'})
      if path=='/api/layout-example' or path.startswith(('/api/layouts/','/api/layout-example/')):
       filename='eska-template'
       if path=='/api/layout-example':raw=templates.example(workbook)
@@ -592,6 +592,16 @@ def main():
        return self.send(picking_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="picking-{d["num"]:05}.xlsx"'})
       if len(parts)==5 and parts[4]=='movement-xlsx':
        return self.send(movement_export(c,d),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})
+      if len(parts)==5 and parts[4].startswith('print-layout-'):
+       query=up.parse_qs(up.urlparse(self.path).query)
+       ident=parse_id(parts[4][13:])
+       if parse_id(query.get('rev',[''])[0])!=d['rev']:
+        raise Bad('Документ изменился. Откройте его заново.')
+       t=c.execute('select file from templates where id=? and rev=? and kind=? and active=1',
+                   (ident,parse_id(query.get('layoutRev',[''])[0]),d['kind'])).fetchone()
+       if not t:raise Bad('Макет изменён или скрыт. Обновите список.')
+       raw=templates.render(app,c,d,raw=t['file'])
+       return self.result(workflow.print_grid(raw,custom=True))
       if len(parts)==5 and parts[4].startswith('print-'):
        reports={'picking':picking_export,'movement':movement_export,'order':order_export,'invoice':invoice_export,'spec':specification_export,'waybill':lambda c,d:waybill_export(c,d,True),'upd':upd_export,'contract':lambda c,d:workflow.contract_book(app,c,d['id'])}
        name=parts[4][6:]

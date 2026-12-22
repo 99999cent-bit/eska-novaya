@@ -59,18 +59,22 @@ def example(base,kind=None):
     row(35,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
     return styled_workbook(rows,merges,(6,8,7,10,12,8,10,13,12,15),6,'Макет',base)
 
-def jxls_example(base,kind):
+def jxls_example(base,kind,block=False):
     rows,merges,row=sheet_builder()
     row(32,[('A','Документ № ${o.name}',2,'J')])
     row(26,[('A','Статус',1,'C'),('D','${o.state.name}',0,'J')])
     row(26,[('A','Комментарий',1,'C'),('D','${o.description}',0,'J')])
     if kind not in ('payment','outgoing'):
-        row(26,[('B','Наименование',3,'D'),('E','Кол-во',3,None),('F','Цена',3,'G'),('H','Сумма',3,'I')])
-        row(30,[('A','<jx:forEach items="${o.positions}" var="position">',0,None),
+        row(26,([('A','№',3,None)] if block else [])+[('B','Наименование',3,'D'),('E','Кол-во',3,None),('F','Цена',3,'G'),('H','Сумма',3,'I')])
+        row(30,[('A','<jx:forEach items="${o.positions}" var="position">'+('{{№}}' if block else ''),4 if block else 0,None),
                 ('B','${position.good.name}',5,'D'),('E','${position.quantity}',7,None),
                 ('F','${position.basePrice.sumInCurrency / 100}',6,'G'),
                 ('H','${formatter.round(position.price.sumInCurrency * position.quantity) / 100.0}',6,'I'),
-                ('J','</jx:forEach>',0,None)])
+                ('J','' if block else '</jx:forEach>',0,None)])
+        if block:
+            row(25,[('B','Артикул: ${position.good.productCode}',5,'C'),
+                    ('D','Описание: ${position.good.description}',5,'I'),('J','</jx:forEach>',0,None)])
+            merges.append('<mergeCell ref="A5:A6"/>')
     row(26,[('A','Всего по документу, ₽',9,'I'),('J','${o.sum.sum / 100}',8,None)])
     row(25,[('A','${formatter.printAmount(formatter.getCurrency(o), o.sum.sumInCurrency)}',1,'J')])
     return styled_workbook(rows,merges,(5,14,12,12,12,12,12,12,12,15),4 if kind not in ('payment','outgoing') else 1,'Макет',base)
@@ -232,19 +236,33 @@ def parse(raw,schema=None,profile=None):
                 cells.append((match[1],v,style,merges.get(pos)))
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
         require(found,'Добавьте поля из словаря, например '+('{{Строка.Номер}}.' if schema else '{{Номер}}.'))
-        require(len(repeat)<=1,'Все поля «Строка» должны быть в одной строке.' if schema else 'Все поля позиции должны быть в одной строке.')
+        # The old implicit row and the marker-only neighboring rows remain
+        # supported. A multi-row body needs one explicit, bounded cycle.
+        block=None
+        if repeat:
+            block=(min(repeat),max(repeat))
         if starts or ends:
-            require(len(starts)==len(ends)==1 and len(repeat)==1 and starts[0]<=next(iter(repeat))<=ends[0]
-                    and ends[0]-starts[0]<=2,'Цикл должен охватывать одну повторяемую строку с полями позиции.')
-            # Also accept marker-only rows immediately before/after the item row.
-            # Their original blank cell dimensions are retained.
-            for marker_row in set(starts+ends)-repeat:
-                require(not any(v not in (None,'') for _,v,_,_ in rows[marker_row][1]),
-                        'За пределами повторяемой строки в строке маркера не должно быть других значений.')
+            require(len(starts)==len(ends)==1 and block is not None
+                    and starts[0]<=block[0]<=block[1]<=ends[0],
+                    'Цикл должен охватывать все строки с полями позиции.')
+            require((ends[0]-starts[0]<=2 if block[0]==block[1] else
+                     block[0]-starts[0]<=1 and ends[0]-block[1]<=1),
+                    'Поместите маркеры на границы блока или в соседние пустые строки.')
+            for marker_row in set(starts+ends):
+                if not block[0]<=marker_row<=block[1]:
+                    require(not any(v not in (None,'') for _,v,_,_ in rows[marker_row][1]),
+                            'За пределами повторяемого блока в строке маркера не должно быть других значений.')
+            require(block[1]-block[0]+1<=20,'Цикл может повторять не более 20 строк на позицию.')
+        else:
+            require(len(repeat)<=1,'Все поля «Строка» должны быть в одной строке.' if schema else
+                    'Для нескольких строк позиции добавьте явный цикл JXLS.')
         if schema:require(repeat,'Добавьте строку документов из словаря журнала.')
-        line=next(iter(repeat),None)
+        line=block[0] if block else None
         for _,first,_,last in vertical:
-            require(not line or not first<=line<=last,'Объединение по вертикали пересекает повторяемую строку.')
+            if block:
+                overlap=first<=block[1] and last>=block[0]
+                require(not overlap or (block[0]<=first<=last<=block[1]),
+                        'Объединение по вертикали пересекает границу повторяемого блока.')
             rows.setdefault(last,(15,[]))
         titles=None
         for el in book.iter(NS+'definedName'):
@@ -267,8 +285,11 @@ def parse(raw,schema=None,profile=None):
         if rowbreaks is not None:
             for br in rowbreaks.findall(NS+'brk'):
                 n=int(br.get('id'))
-                if 1<=n<max(rows) and br.get('man') in ('1','true'):cuts.add(n)
-        return rows,line,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts))
+                if 1<=n<max(rows) and br.get('man') in ('1','true'):
+                    require(not block or not block[0]<=n<block[1],
+                            'Разрыв страницы внутри повторяемого блока не поддерживается.')
+                    cuts.add(n)
+        return rows,block,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts))
 
 def upload(s,c,p,kind):
     try:
@@ -397,7 +418,8 @@ def render(s,c,d,ident=None,*,raw=None):
     detailed=waybill_keys(source)
     if detailed:f.update(torg12.form_values(d,parties(s,c,d)))
     items=d['items']
-    if repeat and any('{{Ячейка}}' in str(v) for _,v,_,_ in source[repeat][1]):
+    if repeat and any('{{Ячейка}}' in str(v) for n in range(repeat[0],repeat[1]+1)
+                      for _,v,_,_ in source.get(n,(15,[]))[1]):
         def slot_key(item):
             slot=item.get('slot','').casefold()
             return (not slot,[int(p) if p.isdecimal() else p for p in re.split(r'(\d+)',slot)])
@@ -422,39 +444,55 @@ def render(s,c,d,ident=None,*,raw=None):
     return fill(s,parsed,f,items,item_fields)
 
 def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None):
-    """Expand one repeating row while preserving widths, styles and shifted merges."""
+    """Expand a bounded row block, retaining source order and per-item merges."""
     source,repeat,widths,landscape,styles,vertical,titles,margins,cuts=parsed
+    items=list(items)
+    first,last=repeat if repeat else (0,0)
+    length=last-first+1 if repeat else 0
+    shift=length*(len(items)-1)
+    if (max(source)+shift)*len(widths)>500000:
+        raise s.Bad('Слишком большая печатная форма. Уменьшите блок строк или число позиций.')
     rows,merged,row=sheet_builder()
-    header=(repeat or 2)-1
+    header=(first or 2)-1
     header_start=header
     spans={}
-    for left,first,right,last in vertical:
-        shift=len(items)-1 if repeat and first>repeat else 0
-        merged.append(f'<mergeCell ref="{left}{first+shift}:{right}{last+shift}"/>')
-        spans[left,first]=(right,sum(source.get(i,(15,[]))[0] for i in range(first+1,last+1)))
-        if last==header:header_start=min(header_start,first)
+    for left,a,right,b in vertical:
+        if repeat and first<=a<=last:
+            offsets=(length*i for i in range(len(items)))
+        else:offsets=(shift if repeat and a>last else 0,)
+        for offset in offsets:
+            merged.append(f'<mergeCell ref="{left}{a+offset}:{right}{b+offset}"/>')
+        spans[left,a]=(right,sum(source.get(i,(15,[]))[0] for i in range(a+1,b+1)))
+        if b==header:header_start=min(header_start,a)
     if titles:header_start,header=titles
     def sub(v,fields):
         if not isinstance(v,str):return v
         m=TOKEN.fullmatch(v)
         return fields[m[1]] if m else TOKEN.sub(lambda m:str(fields[m[1]]),v)
-    for n in range(1,max(source)+1):
+    def emit(n,values,repeated=False):
         height,cells=source.get(n,(15,[]))
-        for i,x in enumerate(items if repeat==n else [None],1):
-            values=f.copy()
-            if x is not None:values.update(item_fields(i,x))
-            filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
-            if n==repeat and line_height:
-                row(max(height,line_height(widths,filled)),filled)
-                continue
-            actual=height
-            for (a,val,style,end),(_,original,_,_) in zip(filled,cells):
-                if isinstance(val,str) and isinstance(original,str) and TOKEN.search(original):
-                    right,extra=spans.get((a,n),(end or a,0))
-                    width=max(1,sum(widths[column_number(a)-1:column_number(right)])*.88)
-                    count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
-                    if count>1:actual=max(actual,min(408,14*count+6-extra))
-            row(actual,filled)
-    breaks=tuple(n+(len(items)-1 if repeat and n>=repeat else 0) for n in cuts)
+        filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
+        if repeated and line_height:
+            row(max(height,line_height(widths,filled)),filled)
+            return
+        actual=height
+        for (a,val,style,end),(_,original,_,_) in zip(filled,cells):
+            if isinstance(val,str) and isinstance(original,str) and TOKEN.search(original):
+                right,extra=spans.get((a,n),(end or a,0))
+                width=max(1,sum(widths[column_number(a)-1:column_number(right)])*.88)
+                count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
+                if count>1:actual=max(actual,min(408,14*count+6-extra))
+        row(actual,filled)
+    n=1
+    while n<=max(source):
+        if repeat and n==first:
+            for i,x in enumerate(items,1):
+                values=dict(f,**item_fields(i,x))
+                for block_row in range(first,last+1):emit(block_row,values,True)
+            n=last+1
+        else:
+            emit(n,f)
+            n+=1
+    breaks=tuple(n+(shift if repeat and n>=last else 0) for n in cuts)
     return styled_workbook(rows,merged,widths,header_start,title,s.workbook,landscape,
                            column_name(len(widths)),header,styles,breaks=breaks,margins=margins)
