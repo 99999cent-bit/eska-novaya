@@ -309,7 +309,6 @@ def make(c,p):
   previous=old.get('invoice_snapshot') if old and (org,client,consignee)==(old['organization'],old['client'],old.get('consignee')) else None
   body['consignee']=consignee
   body['invoice_snapshot']=previous or invoice_snapshot(c,dict(organization=org,client=client,parent=parent),consignee)
-  body['invoice_art']=invoice_art.match(c,org,body['invoice_snapshot']['org'],old.get('invoice_art',{})) if old and org==old['organization'] else (invoice_art.eligible(c,org,body['invoice_snapshot']['org']) if org==h['organization'] else {})
  if kind=='shipment':
   raw=p.get('shipping',old.get('shipping',{}) if old else {})
   if not isinstance(raw,dict):raise Bad('Некорректные поля накладной.')
@@ -333,6 +332,8 @@ def make(c,p):
   body['transport']=transport_print.validate(app,p,old)
   same=old and (org,client)==(old['organization'],old['client'])
   body['shipment_snapshot']=(old.get('shipment_snapshot') if same else None) or shipment_snapshot(c,dict(organization=org,client=client,parent=parent))
+ if kind in invoice_art.DOCS:
+  body['invoice_art']=invoice_art.bind(app,c,kind,org,body[invoice_art.DOCS[kind]],old,h['organization'])
  body['custom_values']=template_tags.document_values(app,c,kind,p,old)
  body=dump(body)
  if old:
@@ -555,6 +556,11 @@ def main():
       kind=path.split('/')[-1]
       raw=import_export.example(app,kind) if path.startswith('/api/import-example/') else import_export.export(app,c,kind)
       return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{kind}.xlsx"'})
+     if path.startswith('/api/layout-example-art/'):
+      kind=path.rsplit('/',1)[1]
+      if kind not in invoice_art.DOCS:raise Bad('Для этого документа нет основы с изображениями.')
+      raw=templates.artwork_example(workbook,kind)
+      return self.send(raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-art-{kind}.xlsx"'})
      if path.startswith(('/api/layout-example-ms/','/api/layout-example-block/')):
       kind=path.rsplit('/',1)[1];block=path.startswith('/api/layout-example-block/')
       if kind not in TITLES or block and kind in PAYMENTS:raise Bad('Неизвестный вид документа для этой основы.')
@@ -679,7 +685,14 @@ def main():
        if name not in reports:raise Bad('Нет печатной формы.')
        return self.result(workflow.print_grid(reports[name](c,d)))
       if len(parts)==5 and parts[4].startswith('layout-'):
-       data=templates.render(app,c,d,parse_id(parts[4][7:]))
+       ident=parse_id(parts[4][7:]);query=up.parse_qs(up.urlparse(self.path).query)
+       if 'rev' in query or 'layoutRev' in query:
+        if parse_id(query.get('rev',[''])[0])!=d['rev']:raise Bad('Документ изменился. Откройте его заново.')
+        t=c.execute('select file from templates where id=? and rev=? and kind=? and active=1',
+                    (ident,parse_id(query.get('layoutRev',[''])[0]),d['kind'])).fetchone()
+        if not t:raise Bad('Макет изменён или скрыт. Обновите список.')
+        data=templates.render(app,c,d,raw=t['file'])
+       else:data=templates.render(app,c,d,ident)
        return self.send(data,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="eska-{d["kind"]}-{d["num"]:05}.xlsx"'})
       if len(parts)==4:return self.result(present(c,d,True))
       if len(parts)==5 and parts[4]=='xlsx':return self.send(workbook(export_rows(c,d)),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="{d["kind"]}-{d["num"]:05}.xlsx"'})

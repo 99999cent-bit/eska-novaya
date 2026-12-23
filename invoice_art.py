@@ -6,7 +6,9 @@ from importlib.util import find_spec
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED
 
-KINDS={'director':'Подпись руководителя','accountant':'Подпись бухгалтера','stamp':'Печать организации'}
+KINDS={'director':'Подпись руководителя','accountant':'Подпись бухгалтера','stamp':'Печать организации','logo':'Логотип организации'}
+DOCS={'order':'order_snapshot','invoice':'invoice_snapshot','shipment':'shipment_snapshot'}
+ORG_ART={'stamp','logo'}
 FORM='invoice-art'
 TITLE='Счёт с факсимиле'
 MAX_BYTES=400000
@@ -29,7 +31,7 @@ def current(c,org):
 def match(c,org,requisites,versions):
     result={}
     for kind,ident in versions.items():
-        name=org if kind=='stamp' else requisites.get(kind,'')
+        name=org if kind in ORG_ART else requisites.get(kind,'')
         if not name or kind not in KINDS:continue
         row=c.execute('select 1 from invoice_art_version where id=? and organization=? and kind=? and signer=?',
                       (ident,org,kind,name)).fetchone()
@@ -81,7 +83,7 @@ def save(s,c,p):
         c.execute('delete from invoice_art_current where organization=? and kind=?',(org,kind))
     elif action=='replace':
         if p.get('confirmed') is not True:raise s.Bad('Подтвердите право использовать это изображение.')
-        name=org if kind=='stamp' else settings.get('requisites',{}).get(kind,'')
+        name=org if kind in ORG_ART else settings.get('requisites',{}).get(kind,'')
         if not name:raise s.Bad('Сначала укажите ФИО подписанта в реквизитах организации.')
         if p.get('signer')!=name:raise s.Bad('ФИО подписанта изменилось. Обновите настройки.')
         data,w,h=normalize(s,p.get('file'))
@@ -96,36 +98,73 @@ def ready(d):
     m=d.get('invoice_art',{})
     return d['kind']=='invoice' and d['status']!='cancel' and bool(m.get('director') and m.get('stamp'))
 
+def bind(s,c,kind,organization,snapshot,old,current_org):
+    """Preserve selected version IDs on normal edits; new docs take eligible versions."""
+    if old and organization==old['organization']:
+        return match(c,organization,snapshot.get('org',{}),old.get('invoice_art',{}))
+    return eligible(c,organization,snapshot.get('org',{})) if organization==current_org else {}
+
+def load_selected(s,c,d,kinds):
+    if d['kind'] not in DOCS or d['status']=='cancel' or d['kind']=='shipment' and not d['posted']:
+        raise s.Bad('Изображения доступны только в действующем документе продажи.')
+    req=(d.get(DOCS[d['kind']]) or {}).get('org',{})
+    ids=d.get('invoice_art',{})
+    matched=match(c,d['organization'],req,ids)
+    result={}
+    for kind in kinds:
+        ident=matched.get(kind)
+        if not ident or ids.get(kind)!=ident:
+            raise s.Bad('Не сохранено изображение: '+KINDS[kind]+'. Проверьте настройки и обновите изображения документа.')
+        record=c.execute('select png,width,height from invoice_art_version where id=? and organization=? and kind=?',
+                         (ident,d['organization'],kind)).fetchone()
+        if not record:raise s.Bad('Сохранённое изображение недоступно.')
+        result[kind]=dict(record)
+    return result
+
 def load(s,c,d):
     if not ready(d):raise s.Bad('Для счёта сохраните подпись руководителя и печать, затем обновите изображения в счёте.')
-    result={}
-    req=d.get('invoice_snapshot',{}).get('org',{})
-    if match(c,d['organization'],req,d['invoice_art'])!=d['invoice_art']:
-        raise s.Bad('Изображения не соответствуют сохранённым подписантам. Обновите реквизиты и изображения.')
-    for kind,ident in d.get('invoice_art',{}).items():
-        if kind not in KINDS:continue
-        row=c.execute('select png,width,height from invoice_art_version where id=? and organization=? and kind=?',
-                      (ident,d['organization'],kind)).fetchone()
-        if not row:raise s.Bad('Сохранённое изображение недоступно. Обновите изображения в счёте.')
-        result[kind]=dict(row)
-    return result
+    return load_selected(s,c,d,[kind for kind in ('director','accountant','stamp') if kind in d['invoice_art']])
 
 def refresh(s,c,p):
     d=s.get(c,s.parse_id(p.get('id')))
-    if d['kind']!='invoice' or d['status']=='cancel' or type(p.get('rev')) is not int or p['rev']!=d['rev']:
-        raise s.Bad('Счёт изменился или недействителен. Откройте его заново.')
+    if d['kind'] not in DOCS or d['status']=='cancel' or type(p.get('rev')) is not int or p['rev']!=d['rev']:
+        raise s.Bad('Документ изменился или недействителен. Откройте его заново.')
     if d['organization']!=s.settings(c)['organization']:
         raise s.Bad('Изображения доступны только для текущей организации.')
     import json
     body=json.loads(c.execute('select body from docs where id=?',(d['id'],)).fetchone()[0])
-    if not body.get('invoice_snapshot'):body['invoice_snapshot']=s.invoice_snapshot(c,d,d.get('consignee'))
-    body['invoice_art']=eligible(c,d['organization'],body['invoice_snapshot']['org'])
+    snap=DOCS[d['kind']]
+    if not body.get(snap):
+        if d['kind']=='shipment':body[snap]=s.shipment_snapshot(c,d)
+        else:body[snap]=s.invoice_snapshot(c,d,d.get('consignee'))
+    body['invoice_art']=eligible(c,d['organization'],body[snap]['org'])
     c.execute('update docs set body=?,rev=rev+1 where id=?',(s.dump(body),d['id']))
-    s.workflow.history(c,d['id'],'Обновлены изображения для факсимильного бланка')
+    s.workflow.history(c,d['id'],'Обновлены изображения печатных форм')
     return s.present(c,s.get(c,d['id']),True)
 
-# Only drawings generated by ESKA are read back for browser printing. User
-# layout imports still reject drawings; they do not use this code.
+# Explicit documented formulas, never evaluated. Exact sizes are bounded
+# further to a dedicated blank cell by templates.fill.
+TAGS={
+ 'Изображение.Логотип':('logo',None),
+ 'Изображение.Логотип220x150':('logo',(220,150)),
+ 'Изображение.Печать':('stamp',(145,145)),
+ 'Изображение.ПодписьРуководителя':('director',None),
+ 'Изображение.ПодписьБухгалтера':('accountant',None),
+}
+def formulas(kind):
+    if kind not in DOCS:return []
+    side='targetAgent' if kind=='order' else 'sourceAgent'
+    path='o.'+side+'.'
+    return [
+        (f'formatter.image({path}logo, true)','Изображение.Логотип','Логотип в исходном размере до вписывания'),
+        (f'formatter.resize(formatter.image({path}logo), 220, 150, true)','Изображение.Логотип220x150','Логотип в пределах 220×150 px'),
+        (f'formatter.resize(formatter.image({path}stamp), 145, 145, false)','Изображение.Печать','Печать в пределах 145×145 px'),
+        (f'formatter.image({path}directorSign, true)','Изображение.ПодписьРуководителя','Подпись руководителя'),
+        (f'formatter.image({path}chiefAccountantSign, true)','Изображение.ПодписьБухгалтера','Подпись бухгалтера'),
+    ]
+
+# Only drawings generated by ESKA are read back for browser printing.
+# User layout imports reject embedded drawings and allow only explicit image tags.
 REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 PKG='http://schemas.openxmlformats.org/package/2006/relationships'
 XDR='http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing'

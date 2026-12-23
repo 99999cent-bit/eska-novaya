@@ -213,7 +213,7 @@ def print_grid(data,custom=False,images=False):
             for field in book.iter(ns+'definedName'):
                 if field.get('name')=='_xlnm.Print_Titles':
                     grid['titles']=[int(n.strip('$')) for n in field.text.split('!')[-1].split(':')]
-            if images:
+            if images or 'xl/drawings/drawing1.xml' in z.namelist():
                 from invoice_art import grid_images
                 grid['images']=grid_images(z)
             return grid

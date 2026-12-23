@@ -1000,6 +1000,7 @@ function printTables(grid,type){
   const geometry=printGeometry(grid);
   let rowNumber=0;
   const pictures=new Map((grid.images||[]).map(im=>[im.row+':'+im.col,im]));
+  const coveredUntil=new Map();
   const sheets=grid.pages.map(page=>{
    const table=document.createElement('table');
    table.className='excel-paper '+(geometry?'xlsx-visual':grid.widths.length>26?'waybill':'custom');
@@ -1014,6 +1015,8 @@ function printTables(grid,type){
     if(geometry)row.style.height=Math.max(1,height*geometry.scale)+'pt';
     else row.setAttribute('height',Math.max(1,Math.round(height*.88)));
     for(const [style,span,value,down] of cells){
+     while((coveredUntil.get(column)||0)>=rowNumber)column++;
+     if(down>1)for(let j=column;j<column+span;j++)coveredUntil.set(j,rowNumber+down-1);
      const td=row.insertCell();
      if(geometry)applyCellVisual(td,grid.styles[style]||grid.styles[0],geometry.scale);
      else td.className='s'+style;
@@ -1024,6 +1027,7 @@ function printTables(grid,type){
       img.alt=picture.label;img.src='data:image/png;base64,'+picture.png;
       img.style.width=(picture.width*(geometry?.scale||1))+'pt';
       img.style.height=(picture.height*(geometry?.scale||1))+'pt';
+      img.style.margin=(2*(geometry?.scale||1))+'pt';
       td.append(img);
      }
      column+=span;
@@ -1132,7 +1136,7 @@ function doc(){
  (['order','purchase','invoice','supplier_invoice'].includes(k)?label(k==='order'?'План. дата отгрузки':k==='purchase'?'План. дата приёмки':'Срок оплаты',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
- (k==='invoice'?invoiceReqStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
+ (k==='invoice'?invoiceReqStatus(d):['order','shipment'].includes(k)?documentArtStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+
  (d.id?btn('detail','Задачи '+(db.tasks||[]).filter(t=>t.doc===d.id&&!t.done).length,'','data-detail="tasks" role="tab" aria-selected="'+(detail==='tasks')+'"')+btn('detail','События','','data-detail="events" role="tab" aria-selected="'+(detail==='events')+'"'):'')+'</div>'+
@@ -1140,12 +1144,18 @@ function doc(){
  (detail==='items'?lines():detail==='links'?linked():'')+
  '<div class="totals">Общая стоимость <output id="total">'+money(calc())+' ₽</output> <span id="tax-summary" class="muted">'+esc(taxSummary())+'</span></div>';
 }
+function documentArtStatus(d){
+ if(!d.id||!db.invoiceArtwork)return '';
+ const saved=Object.keys(d.invoice_art||{}).filter(k=>invoiceArtKinds[k]).map(k=>invoiceArtKinds[k]);
+ return '<p class="info">Изображения для пользовательских макетов: '+(saved.length?esc(saved.join(', ')):'не сохранены')+
+  (d.status!=='cancel'&&d.organization===db.settings.organization?' '+btn('refresh-invoice-art','Обновить изображения документа'):'')+'</p>';
+}
 function invoiceReqStatus(d){
  const current=d.organization===db.settings.organization?db.settings.requisites||{}:{}, org=d.invoice_snapshot?.org||current;
  const missing=[['inn','ИНН'],['bank_name','банк'],['bank_bik','БИК'],['bank_account','расчётный счёт']].filter(([key])=>!org[key]).map(([,label])=>label);
  if(!d.vat_mode)missing.push('режим НДС');
  const general=missing.length?'Не заполнены: '+missing.join(', ')+'. Проверьте раздел «Моя компания → Настройки компании».':'Реквизиты для бланка заполнены.';
- const art=d.id&&db.invoiceArtwork?'<p class="info">Факсимиле: '+(d.invoice_art?.director&&d.invoice_art?.stamp?'подпись руководителя и печать сохранены в счёте.':'нет сохранённого комплекта подписи и печати.')+
+ const art=d.id&&db.invoiceArtwork?'<p class="info">Факсимиле: '+(d.invoice_art?.director&&d.invoice_art?.stamp?'подпись руководителя и печать сохранены в счёте.':'нет сохранённого комплекта подписи и печати.')+(d.invoice_art?.logo?' Логотип сохранён.':'')+
   ' '+(d.status!=='cancel'&&d.organization===db.settings.organization?btn('refresh-invoice-art','Обновить изображения счёта'):'')+'</p>':'';
  return '<p class="info">'+esc(general)+(d.id&&d.invoice_snapshot?' Счёт использует сохранённые реквизиты.':d.id?' Старый счёт без сохранённых реквизитов: Excel использует текущие карточки.':'')+(d.id?' '+btn('refresh-invoice-req','Обновить реквизиты из карточек'):'')+'</p>'+art;
 }
@@ -1268,10 +1278,11 @@ function tagDictionary(info){
  const data=info.tags?.[layoutKind];
  if(!data)return '';
  const rows=arr=>arr.map(x=>[esc(x.label),tagCode(x.tag)]);
- return '<details class="info"><summary>Формулы ${…} для шаблонов Excel ('+(data.fixed.length+data.line.length)+')</summary>'+
+ return '<details class="info"><summary>Формулы ${…} для шаблонов Excel ('+(data.fixed.length+data.line.length+(data.images?.length||0))+')</summary>'+
  '<p>Поддерживаемые формулы из открытой справки МойСклад. Вставляйте как текст ячейки, без знака =. Для дат задайте формат ячейки «Дата» в Excel.</p>'+
  tagList(rows(data.fixed))+
  (data.line.length?'<p>Одна строка повторяется автоматически. Для блока до 20 строк используйте маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'. Для блока маркеры размещаются в первой и последней строках с полями позиции либо в соседних пустых строках.</p>'+tagList(rows(data.line)):'')+
+ (data.images?.length?'<p>Изображения организации в отдельной ячейке или горизонтальном объединении вне цикла. Неиспользуемые формулы удалите. При отсутствии сохранённой версии печать будет остановлена.</p>'+tagList(data.images.map(x=>[esc(x.label),tagCode(x.tag)+' '+tagCode(x.native)])):'')+
  '<p>Произвольные выражения и вложенные циклы не поддерживаются. XLS распознаётся как статический макет с разрешёнными тегами; формулы Excel выполнять нельзя.</p></details>'+
  '<details class="info" open><summary>Собственные теги ('+data.custom.length+')</summary>'+
  '<p>Создайте поле для выбранного вида документа. Значение вводится в карточке; значение по умолчанию относится только к новым документам. Имя и тип сохранённого поля не меняются, чтобы не нарушать старые макеты.</p>'+
@@ -1292,14 +1303,15 @@ function layouts(){
  packetSetup+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
+ (info.tags?.[layoutKind]?.images?.length?'<a class="btn" href="/api/layout-example-art/'+layoutKind+'" download>Основа с изображениями</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a><a class="btn" href="/api/layout-example/transport-draft" download>Основа проекта ТН</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
  '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
- '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и изображения не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
+ '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и встроенные рисунки из исходной книги не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
  '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для каждой позиции повторяется одна строка либо блок с явными маркерами цикла.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div><p>Поля подготовки транспортной накладной ЭСКА</p><div class="tags">'+tokens(info.transport||[])+'</div>':''))+'</details>'+tagDictionary(info)+
  simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
-const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
+const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'?rev='+d.rev+'&layoutRev='+t.rev+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
 async function uploadLayout(form){
  const obj=Object.fromEntries(new FormData(form));
  if(form.classList.contains('replace-layout'))Object.assign(obj,{action:'replace',id:form.dataset.id,rev:form.dataset.rev});
@@ -1310,17 +1322,17 @@ async function uploadLayout(form){
  await api('/api/layouts',{...obj,file:btoa(str)});await refresh();render();notice(legacy?'XLS преобразован и сохранён как XLSX':obj.id?'Новая версия сохранена':'Шаблон добавлен в меню печати');
 }
 
-const invoiceArtKinds={director:'Подпись руководителя',accountant:'Подпись бухгалтера',stamp:'Печать организации'};
+const invoiceArtKinds={director:'Подпись руководителя',accountant:'Подпись бухгалтера',stamp:'Печать организации',logo:'Логотип организации'};
 function invoiceArtSettings(){
  const art=db.invoiceArtwork;if(!art)return '';
- const heading='<h2>Печать и подписи для счёта</h2><p class="info">Изображения хранятся в локальной базе. Выбирайте факсимильный бланк только при наличии права на использование. Это не электронная подпись. Замена или удаление текущего изображения не меняет старые счета: в них остаются прежние версии до явного обновления.</p>';
+ const heading='<h2>Изображения печатных форм</h2><p class="info">Изображения хранятся в локальной базе. Выбирайте факсимильный бланк только при наличии права на использование. Это не электронная подпись. Замена или удаление текущего изображения не меняет сохранённые заказы, счета и отгрузки: в них остаются прежние версии до явного обновления. Изображения используются только выбранными для печати формами.</p>';
  return heading+(art.available?'':'<p class="info">Для загрузки установите зависимости requirements-print.txt. Сохранённые изображения остаются доступны.</p>')+
   Object.entries(invoiceArtKinds).map(([kind,title])=>{
    const id=art.current[kind]||0;
    return '<form class="formbox invoice-art-form" data-kind="'+kind+'"><h3>'+title+'</h3>'+
     (id?'<img class="invoice-art-preview" alt="'+title+'" src="/api/invoice-art-current/'+kind+'?version='+id+'"><p>Сохранено, версия '+id+(art.eligible[kind]?'':' · ФИО подписанта изменилось; загрузите подходящий файл')+'</p>':'<p>Не загружено</p>')+
     (art.available?'<label>Файл '+title+'<input type="file" name="file" accept="image/png,image/jpeg"></label><label><span><input type="checkbox" name="confirm"> Подтверждаю право использовать это изображение</span></label><button name="action" value="replace" class="primary">Загрузить или заменить</button>':'')+
-    (id?'<button name="action" value="remove">Убрать из новых счетов</button>':'')+'</form>';
+    (id?'<button name="action" value="remove">Убрать из новых документов</button>':'')+'</form>';
   }).join('');
 }
 function settings(){
@@ -1634,11 +1646,11 @@ document.addEventListener('click',async e=>{
   else if(a==='del'){draft.items.splice(Number(b.closest('[data-line]').dataset.line),1);render();}
   else if(a==='child'){pending=true;await ensureSaved(); const basis=await api('/api/docs/'+draft.id);section=b.dataset.kind;criteria={};filtersOn=false;query='';selection.clear();active=Object.keys(groups).find(k=>groups[k].some(x=>x[0]===section))||active;draft=empty(section,basis);snapshot=JSON.stringify(draft);detail='items';err='';render();}
   else if(a==='refresh-invoice-art'){
-   if(dirty()){notice('Сначала сохрани изменения в счёте.');return;}
-   if(!confirm('Сохранить в счёте текущие изображения для его сохранённых подписантов? Прежние версии в этом счёте будут заменены. Если ФИО изменилось, сначала обновите реквизиты.'))return;
+   if(dirty()){notice('Сначала сохраните изменения в документе.');return;}
+   if(!confirm('Привязать текущие изображения для сохранённых реквизитов и подписантов документа? Прежние версии в этом документе будут заменены.'))return;
    pending=true;err='';
    const x=await api('/api/invoice-art-refresh',{id:draft.id,rev:draft.rev});await refresh();
-   draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Изображения счёта обновлены');
+   draft=fromSaved(x);snapshot=JSON.stringify(draft);render();notice('Изображения документа обновлены');
   }
   else if(a==='refresh-invoice-req'){
    if(dirty()){notice('Сначала сохрани изменения в счёте.');return;}
@@ -1688,8 +1700,8 @@ main.addEventListener('submit',async e=>{
   e.preventDefault();if(pending)return;
   const form=e.target,kind=form.dataset.kind,action=e.submitter?.value;
   const data={kind,action,organization:db.settings.organization,expected:db.invoiceArtwork.current[kind]||0,
-   signer:kind==='stamp'?db.settings.organization:(db.settings.requisites?.[kind]||'')};
-  if(action==='remove'&&!confirm('Убрать изображение для будущих счетов? Старые счета сохранят прежнюю версию.'))return;
+   signer:['stamp','logo'].includes(kind)?db.settings.organization:(db.settings.requisites?.[kind]||'')};
+  if(action==='remove'&&!confirm('Убрать изображение для будущих документов? Сохранённые документы сохранят прежнюю версию.'))return;
   pending=true;
   try{
    if(action==='replace'){

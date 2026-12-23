@@ -4,7 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.etree import ElementTree as ET
 import math,re,zipfile
-import movement_print,torg12,template_tags,legacy_xls,print_styles,transport_print
+import movement_print,torg12,template_tags,legacy_xls,print_styles,transport_print,invoice_art
 from torg12 import basis_details
 from invoice_print import describe
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
@@ -79,6 +79,27 @@ def jxls_example(base,kind,block=False):
     row(25,[('A','${formatter.printAmount(formatter.getCurrency(o), o.sum.sumInCurrency)}',1,'J')])
     return styled_workbook(rows,merges,(5,14,12,12,12,12,12,12,12,15),4 if kind not in ('payment','outgoing') else 1,'Макет',base)
 
+
+def artwork_example(base,kind):
+    """Editable reserved cells, no actual images or data in the template."""
+    tags={key:'${'+expr+'}' for expr,key,_ in invoice_art.formulas(kind)}
+    rows,merges,row=sheet_builder()
+    row(90,[('A',tags['Изображение.Логотип220x150'],0,'D'),
+            ('E','{{Документ}} № {{Номер}} от {{Дата}}',2,'J')])
+    row(32,[('A','Организация',1,'C'),('D','{{Организация}}',0,'J')])
+    row(32,[('A','Контрагент',1,'C'),('D','{{Контрагент}}',0,'J')])
+    hdr=len(rows)+1
+    row(24,[('A','№',3,None),('B','Наименование',3,'E'),('F','Ед.',3,None),
+            ('G','Количество',3,None),('H','Цена',3,'I'),('J','Сумма',3,None)])
+    row(28,[('A','{{№}}',4,None),('B','{{Товар}}',5,'E'),('F','{{Ед}}',4,None),
+            ('G','{{Количество}}',7,None),('H','{{Цена}}',6,'I'),('J','{{Сумма}}',6,None)])
+    row(25,[('A','Итого',9,'I'),('J','{{Итого}}',8,None)])
+    row(25,[('A','Руководитель',1,'C'),('D','Бухгалтер',1,'F'),('G','Печать организации',1,'J')])
+    row(120,[('A',tags['Изображение.ПодписьРуководителя'],0,'C'),
+             ('D',tags['Изображение.ПодписьБухгалтера'],0,'F'),
+             ('G',tags['Изображение.Печать'],0,'J')])
+    row(25,[('A','{{Руководитель}}',0,'C'),('D','{{Бухгалтер}}',0,'F')])
+    return styled_workbook(rows,merges,(7,14,12,12,11,11,12,10,10,15),hdr,'Макет',base)
 
 def basis(base,kind):
     if kind in movement_print.WIDTHS:return movement_print.basis(base,kind)
@@ -161,7 +182,7 @@ def parse(raw,schema=None,profile=None):
     with zipfile.ZipFile(BytesIO(raw)) as z:
         names=z.namelist()
         require(len(names)<100 and len(names)==len(set(names)) and sum(m.file_size for m in z.infolist())<3000000,'Уменьшите размер макета.')
-        require(not any(re.search('vbaProject|externalLinks|embeddings|drawings|media/',n,re.I) for n in names),'Макросы, изображения и внешние ссылки не поддерживаются.')
+        require(not any(re.search('vbaProject|externalLinks|embeddings|drawings|media/',n,re.I) for n in names),'Макросы, встроенные изображения и внешние ссылки не поддерживаются.')
         book=read('xl/workbook.xml')
         require(len(list(book.iter(NS+'sheet')))==1)
         sheet=read('xl/worksheets/sheet1.xml')
@@ -194,7 +215,7 @@ def parse(raw,schema=None,profile=None):
             if first!=last:vertical.append((m[1],first,m[3],last))
             merges[anchor]=m[3] if first==last and m[1]!=m[3] else None
             end=max(end,column_number(m[3]))
-        rows={};repeat=set();found=False;starts=[];ends=[]
+        rows={};repeat=set();found=False;starts=[];ends=[];pictures=[]
         for row in sheet.iter(NS+'row'):
             n=int(row.get('r'))
             require(1<=n<=400 and n not in rows)
@@ -236,6 +257,11 @@ def parse(raw,schema=None,profile=None):
                     for key in TOKEN.findall(v):
                         found=True
                         require(key in allowed,'Неизвестное поле «'+key[:60]+'».')
+                        if key in (profile or {}).get('images',()):
+                            require(v=='{{'+key+'}}','Формула изображения должна занимать отдельную ячейку без текста.')
+                            require(not any(a==match[1] and first==n for a,first,_,last in vertical),
+                                    'Для изображения используйте одну ячейку или горизонтальное объединение.')
+                            pictures.append((n,match[1],key))
                         if key in lines:repeat.add(n)
                 cells.append((match[1],v,style,merges.get(pos)))
             rows[n]=(min(408,max(1,float(row.get('ht',20)))),cells)
@@ -260,6 +286,12 @@ def parse(raw,schema=None,profile=None):
         else:
             require(len(repeat)<=1,'Все поля «Строка» должны быть в одной строке.' if schema else
                     'Для нескольких строк позиции добавьте явный цикл JXLS.')
+        require(len(pictures)<=8,'Не более восьми изображений на пользовательский макет.')
+        for n,col,key in pictures:
+            require(not block or not block[0]<=n<=block[1],'Изображение организации не может находиться в повторяемом блоке.')
+            limit=merges.get(col+str(n)) or col
+            require(rows[n][0]>=10 and sum(widths[column_number(col)-1:column_number(limit)])*7*.75>=10,
+                    'Увеличьте высоту строки и ширину ячейки изображения.')
         if schema:require(repeat,'Добавьте строку документов из словаря журнала.')
         line=block[0] if block else None
         for _,first,_,last in vertical:
@@ -293,7 +325,7 @@ def parse(raw,schema=None,profile=None):
                     require(not block or not block[0]<=n<block[1],
                             'Разрыв страницы внутри повторяемого блока не поддерживается.')
                     cuts.add(n)
-        return rows,block,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts))
+        return rows,block,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts)),tuple(pictures)
 
 def upload(s,c,p,kind):
     try:
@@ -445,11 +477,13 @@ def render(s,c,d,ident=None,*,raw=None):
             _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
             values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))
         return values
-    return fill(s,parsed,f,items,item_fields)
+    art=invoice_art.load_selected(s,c,d,{invoice_art.TAGS[k][0] for _,_,k in parsed[-1]}) if parsed[-1] else {}
+    return fill(s,parsed,f,items,item_fields,artwork=art)
 
-def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None):
+def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None,artwork=None):
     """Expand a bounded row block, retaining source order and per-item merges."""
-    source,repeat,widths,landscape,styles,vertical,titles,margins,cuts=parsed
+    source,repeat,widths,landscape,styles,vertical,titles,margins,cuts,pictures=parsed
+    picture_cells={(n,col):key for n,col,key in pictures};images=[];artwork=artwork or {}
     items=list(items)
     first,last=repeat if repeat else (0,0)
     length=last-first+1 if repeat else 0
@@ -475,7 +509,7 @@ def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None)
         return fields[m[1]] if m else TOKEN.sub(lambda m:str(fields[m[1]]),v)
     def emit(n,values,repeated=False):
         height,cells=source.get(n,(15,[]))
-        filled=[(a,sub(v,values),style,end) for a,v,style,end in cells]
+        filled=[(a,'' if (n,a) in picture_cells else sub(v,values),style,end) for a,v,style,end in cells]
         if repeated and line_height:
             row(max(height,line_height(widths,filled)),filled)
             return
@@ -486,6 +520,17 @@ def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None)
                 width=max(1,sum(widths[column_number(a)-1:column_number(right)])*.88)
                 count=sum(max(1,math.ceil(len(line)/width)) for line in val.split('\n'))
                 if count>1:actual=max(actual,min(408,14*count+6-extra))
+        for a,val,style,end in filled:
+            tag=picture_cells.get((n,a))
+            if not tag:continue
+            kind,cap=invoice_art.TAGS[tag]
+            art=artwork[kind]
+            max_width=sum(widths[column_number(a)-1:column_number(end or a)])*7*.75-4
+            max_height=actual-4
+            bound=cap or (art['width'],art['height'])
+            max_width=min(max_width,bound[0]*.75)
+            max_height=min(max_height,bound[1]*.75)
+            images.append(invoice_art.placement(kind,art,len(rows)+1,column_number(a),max_width,max_height))
         row(actual,filled)
     n=1
     while n<=max(source):
@@ -498,5 +543,6 @@ def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None)
             emit(n,f)
             n+=1
     breaks=tuple(n+(shift if repeat and n>=last else 0) for n in cuts)
-    return styled_workbook(rows,merged,widths,header_start,title,s.workbook,landscape,
+    raw=styled_workbook(rows,merged,widths,header_start,title,s.workbook,landscape,
                            column_name(len(widths)),header,styles,breaks=breaks,margins=margins)
+    return invoice_art.embed(raw,images) if images else raw

@@ -5,7 +5,7 @@ import datetime as dt
 import re
 from decimal import Decimal
 from vat import round_ratio
-import transport_print
+import transport_print, invoice_art
 from order_print import number_in_words, amount_in_words
 
 SCHEMA="""create table if not exists document_tag(
@@ -123,6 +123,7 @@ def dictionary(c,titles):
         fields=definitions(c,kind)
         data[kind]={'fixed':[{'tag':'${'+expr+'}','label':label} for expr,_,label in fixed],
                     'line':[{'tag':'${'+expr+'}','label':label} for expr,_,label in line],
+                    'images':[{'tag':'${'+expr+'}','native':'{{'+key+'}}','label':label} for expr,key,label in invoice_art.formulas(kind)],
                     'custom':[dict(f,tag='{{'+native(f)+'}}',formula='${'+aliases(f)[0]+'}') for f in fields]}
     return data
 
@@ -134,11 +135,14 @@ def normalize(expr):
 
 def profile(c,kind):
     fixed,line=standard(kind); fields=definitions(c,kind)
+    image_formulas=invoice_art.formulas(kind)
+    fixed+=image_formulas
     for f in fields:
         fixed += [(expr,native(f),f['name']) for expr in aliases(f)]
     return dict(fixed=tuple(dict.fromkeys([key for _,key,_ in fixed]+[native(f) for f in fields]+(list(transport_print.TOKENS) if kind=='shipment' else []))),
                 line=tuple(dict.fromkeys(key for _,key,_ in line)),
-                aliases={normalize(expr):key for expr,key,_ in fixed+line})
+                aliases={normalize(expr):key for expr,key,_ in fixed+line},
+                images=tuple(key for _,key,_ in image_formulas))
 
 def validate_value(field,value):
     typ=field['type']
