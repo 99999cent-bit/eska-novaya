@@ -51,7 +51,7 @@ def snapshot(s,c,p):
     current=s.stock(c)
     rows=[dict(product=r['id'],name=r['name'],sku=r['sku'],unit=r['unit'],barcode=r['barcode'],
                expected=current.get((wh,r['id']),0),price=r['price'])
-          for r in c.execute('select * from catalog order by name,id')]
+          for r in c.execute("select * from catalog where item_type='product' order by name,id")]
     return dict(warehouse=wh,rows=rows)
 
 def whole_qty(s,value):

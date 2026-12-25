@@ -24,7 +24,8 @@ FIELDS={
   ('unit','Единица измерения',('единица измерения','ед. изм.','единица','ед')),
   ('price','Цена продажи',('цена продажи','цена','розничная цена')),
   ('group_path','Группа',('группа','путь группы')),
-  ('description','Описание',('описание','комментарий'))),
+  ('description','Описание',('описание','комментарий')),
+  ('item_type','Тип позиции',('тип позиции','тип','товар или услуга'))),
  'clients':(
   ('name','Наименование',('наименование','название','контрагент')),
   ('code','Код',('код','код контрагента')),
@@ -43,7 +44,8 @@ def ensure_schema(c):
     additions={
       'catalog':{'code':'text not null default \'\'','external_code':'text not null default \'\'',
                  'barcode':'text not null default \'\'','group_path':'text not null default \'\'',
-                 'description':'text not null default \'\''},
+                 'description':'text not null default \'\'',
+                 'item_type':"text not null default 'product'"},
       'clients':{'code':'text not null default \'\'','phone':'text not null default \'\'',
                  'email':'text not null default \'\''}}
     for table,cols in additions.items():
@@ -126,14 +128,15 @@ def _mapping(kind,headers):
 def example(s,kind):
     if kind not in FIELDS:raise s.Bad('Неизвестный вид справочника.')
     headers=[x[1] for x in FIELDS[kind]]
-    values=(['Бумага A4','A4-001','00001','EXT-001','4600000000000','уп','450.00','Канцелярия','Демонстрационная строка']
+    values=(['Бумага A4','A4-001','00001','EXT-001','4600000000000','уп','450.00','Канцелярия','Демонстрационная строка','Товар']
             if kind=='catalog' else ['ООО «Демо»','К-00001','0000000000','000000000','Тестовый адрес','Тестовый юридический адрес','+7 000 000-00-00','demo@example.invalid'])
     return s.workbook([headers,values])
 
 def export(s,c,kind):
     if kind=='catalog':
         headers=[x[1] for x in FIELDS[kind]]
-        rows=[[x[k] if k!='price' else Decimal(x[k])/100 for k,_,_ in FIELDS[kind]] for x in map(dict,c.execute('select * from catalog order by name,id'))]
+        rows=[[Decimal(x[k])/100 if k=='price' else {'product':'Товар','service':'Услуга'}.get(x[k],x[k]) if k=='item_type' else x[k]
+               for k,_,_ in FIELDS[kind]] for x in map(dict,c.execute('select * from catalog order by name,id'))]
     elif kind=='clients':
         headers=[x[1] for x in FIELDS[kind]]
         rows=[]
@@ -215,13 +218,20 @@ def apply(s,c,p):
                 previous=dict(c.execute('select * from catalog where id=?',(ident,)).fetchone()) if ident else {}
                 vals={k:(value(row,k,3000 if k=='description' else 200) if k in clean else previous.get(k,''))
                       for k in ('sku','code','external_code','barcode','unit','group_path','description')}
+                item_type=value(row,'item_type',30).casefold() if 'item_type' in clean else ''
+                item_type=item_type or previous.get('item_type','product')
+                item_type={'товар':'product','product':'product','услуга':'service','service':'service'}.get(item_type)
+                if not item_type:raise s.Bad('Тип позиции: укажите «Товар» или «Услуга».')
+                if ident and item_type!=previous['item_type']:
+                    raise s.Bad('Тип сохранённой позиции менять нельзя. Создайте отдельную карточку.')
+                unit=vals['unit'] or ('усл.' if item_type=='service' else 'шт')
                 price=_number(s,value(row,'price')) if 'price' in clean else previous.get('price',0)
                 if ident:
-                    c.execute('update catalog set name=?,sku=?,code=?,external_code=?,barcode=?,unit=?,price=?,group_path=?,description=? where id=?',
-                              (name,vals['sku'],vals['code'],vals['external_code'],vals['barcode'],vals['unit'] or 'шт',price,vals['group_path'],vals['description'],ident));updated+=1
+                    c.execute('update catalog set name=?,sku=?,code=?,external_code=?,barcode=?,item_type=?,unit=?,price=?,group_path=?,description=? where id=?',
+                              (name,vals['sku'],vals['code'],vals['external_code'],vals['barcode'],item_type,unit,price,vals['group_path'],vals['description'],ident));updated+=1
                 else:
-                    c.execute('insert into catalog(name,sku,code,external_code,barcode,unit,price,group_path,description) values(?,?,?,?,?,?,?,?,?)',
-                              (name,vals['sku'],vals['code'],vals['external_code'],vals['barcode'],vals['unit'] or 'шт',price,vals['group_path'],vals['description']));created+=1
+                    c.execute('insert into catalog(name,sku,code,external_code,barcode,item_type,unit,price,group_path,description) values(?,?,?,?,?,?,?,?,?,?)',
+                              (name,vals['sku'],vals['code'],vals['external_code'],vals['barcode'],item_type,unit,price,vals['group_path'],vals['description']));created+=1
             else:
                 previous=s.client_record(c,ident) if ident else {}
                 vals={k:(value(row,k,450) if k in clean else previous.get(k,''))

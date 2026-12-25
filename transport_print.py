@@ -81,7 +81,7 @@ def moment(value):
     return '.'.join(reversed(value[:10].split('-')))+(' '+value[11:16] if len(value)>10 else '') if value else ''
 
 def totals(d):
-    rows=d.get('items',[])
+    rows=[x for x in d.get('items',[]) if x.get('item_type')!='service']
     return {key:Decimal(sum(x[key] for x in rows))/1000 if rows and all(x.get(key) is not None for x in rows) else None
             for key,_,_ in MASS}
 

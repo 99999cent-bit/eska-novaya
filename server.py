@@ -20,7 +20,7 @@ CHILD={'purchase':{'supplier_invoice','accept','outgoing'},'supplier_invoice':{'
 STATUS={'new','confirmed','assembled','shipped','delivered','returned','cancel'}
 SCHEMA="""
 pragma foreign_keys=on;
-create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0, code text not null default '', external_code text not null default '', barcode text not null default '', group_path text not null default '', description text not null default '');
+create table if not exists catalog(id integer primary key, name text not null, sku text not null default '', unit text not null default 'шт', price integer not null default 0, code text not null default '', external_code text not null default '', barcode text not null default '', group_path text not null default '', description text not null default '', item_type text not null default 'product' check(item_type in ('product','service')));
 create table if not exists clients(id integer primary key, name text not null, address text not null default '', code text not null default '', phone text not null default '', email text not null default '');
 create table if not exists client_requisites(id integer primary key references clients(id) on delete cascade, body text not null);
 create table if not exists seq(kind text primary key, n integer not null);
@@ -104,6 +104,11 @@ def quantities(items):
  q={}
  for a in items:q[a['product']]=q.get(a['product'],0)+a['qty']
  return q
+def stock_items(items):
+ return [x for x in items if x.get('item_type','product')=='product']
+def document_items(d,items):
+ """Keep printed totals consistent when a goods-only or services-only form filters lines."""
+ return dict(d,items=items,total=sum(x['total'] for x in items))
 def dockind(p):
  k=txt(p,'kind',20)
  if k not in TITLES:raise Bad('Этот тип документа ещё не реализован.')
@@ -112,7 +117,7 @@ def stock(c,rows=None):
  balances={}
  for x in (documents(c) if rows is None else rows):
   if not x.get('posted') or x['status']=='cancel' or x['kind'] not in MOVEMENTS:continue
-  for k,n in quantities(x['items']).items():
+  for k,n in quantities(stock_items(x['items'])).items():
    key=x['warehouse'],k
    balances[key]=balances.get(key,0)+n*MOVEMENTS[x['kind']]
    if x['kind']=='transfer':
@@ -129,12 +134,12 @@ def warehouse_state(rows):
  for d in rows:
   if d['kind']=='shipment' and active(d):
    rid=root(d)
-   for pid,n in quantities(d['items']).items():done[rid,pid]=done.get((rid,pid),0)+n
+   for pid,n in quantities(stock_items(d['items'])).items():done[rid,pid]=done.get((rid,pid),0)+n
  per_order={};all_res={}
  for d in rows:
   if d['kind']!='order' or not active(d):continue
   total={}
-  for item in d['items']:
+  for item in stock_items(d['items']):
    pid=item['product']
    n=item['qty'] if d.get('reserve') else item.get('reserve_qty',0)
    total[pid]=total.get(pid,0)+n
@@ -147,11 +152,14 @@ def warehouse_state(rows):
  return all_res,per_order
 def balances_for(c,wh,own=None,cached=None):
  physical,(reserved,orders)=cached or (stock(c),warehouse_state(documents(c)))
- return [dict(row)|{'on_hand':physical.get((wh,row['id']),0),
-                    'reserved':reserved.get((wh,row['id']),0),
-                    'own_reserved':orders.get((own,row['id']),0),
-                    'available':physical.get((wh,row['id']),0)-reserved.get((wh,row['id']),0)}
-         for row in c.execute('select * from catalog order by name,id')]
+ result=[]
+ for row in c.execute('select * from catalog order by name,id'):
+  service=row['item_type']=='service';on_hand=None if service else physical.get((wh,row['id']),0)
+  held=None if service else reserved.get((wh,row['id']),0)
+  result.append(dict(row)|{'on_hand':on_hand,'reserved':held,
+                           'own_reserved':None if service else orders.get((own,row['id']),0),
+                           'available':None if service else on_hand-held})
+ return result
 def linked(c,d):
  return descendants(c,ancestors(c,d)['id'])
 def pay_for(c,d):
@@ -167,8 +175,9 @@ def present(c,d,full=False,reserve_totals=None):
   r['inventoryOrigin']=inventory.origin(c,d['id'])
   if d['kind']=='shipment':
    parties=with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d))
-   r['waybill_review']=torg12.review(d,parties,UNIT_CODES)
-   r['transport_review']=transport_print.review(d)
+   goods=stock_items(d['items'])
+   r['waybill_review']=torg12.review(document_items(d,goods),parties,UNIT_CODES) if goods else []
+   r['transport_review']=transport_print.review(document_items(d,goods)) if goods else []
   r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
   r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
@@ -218,6 +227,8 @@ def make(c,p):
    if not isinstance(a,dict):raise Bad('Некорректная позиция.')
    pid=parse_id(a.get('product','')); pr=c.execute('select * from catalog where id=?',(pid,)).fetchone()
    if not pr:raise Bad('Позиция не найдена в каталоге.')
+   service=pr['item_type']=='service'
+   if service and kind in INTERNAL:raise Bad('В складской документ можно добавить только товары.')
    qty=positive(a.get('qty',''),1000,zero=False); price=positive(a.get('price',''),100); disc=positive(a.get('discount',0),100,10000)
    rate=a.get('vat_rate','')
    if rate not in (*RATES,''):raise Bad('Неизвестная ставка НДС.')
@@ -227,12 +238,13 @@ def make(c,p):
    net,vat,line=line_amount(qty,price,disc,mode,rate)
    total+=line
    if total>10**15:raise Bad('Итоговая сумма документа слишком велика.')
-   rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' else 0
+   rq=positive(a.get('reserve_qty') or 0,1000,limit=qty) if kind=='order' and pr['item_type']=='product' else 0
    lines.append(dict(product=pid,name=pr['name'],sku=pr['sku'],barcode=pr['barcode'],unit=pr['unit'],qty=qty,price=price,discount=disc,total=line,reserve_qty=rq))
+   if service:lines[-1]['item_type']='service'
    if kind in VAT_KINDS:lines[-1].update(vat_rate=rate,net=net,vat=vat)
    if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and not any((old_line['product'],old_line['price'],old_line['discount'],old_line.get('vat_rate',''))==(pid,price,disc,rate) for old_line in basis['items']):
     raise Bad('Цена, скидка и ставка НДС должны совпадать со строкой основания.')
-   if kind=='shipment':
+   if kind=='shipment' and not service:
     z=lines[-1]; z.update(validated_fields(a,[('okei','ОКЕИ',(3,)),('package','Упаковка',())]))
     z['slot']=txt(a,'slot',100)
     for key in ('per_package','packages','gross_mass','net_mass'):
@@ -280,7 +292,7 @@ def make(c,p):
   reserved,owned=warehouse_state(documents(c));physical=stock(c)
   rid=ancestors(c,basis)['id'] if basis else None
   previous=quantities(old['items']) if old and old['posted'] and old['status']!='cancel' else {}
-  for pid,n in quantities(lines).items():
+  for pid,n in quantities(stock_items(lines)).items():
    held=reserved.get((wh,pid),0)-owned.get((rid,pid),0)
    if held>0 and n>physical.get((wh,pid),0)-held+(previous.get(pid,0) if old and old['warehouse']==wh else 0):
     raise Bad('Часть товара зарезервирована для другого заказа. Уменьшите количество или проверьте резерв.')
@@ -345,8 +357,8 @@ def make(c,p):
  return present(c,get(c,id),True)
 def update_transport(c,p):
  ident=parse_id(p.get('id')); rec=get(c,ident)
- if rec['kind']!='shipment' or rec['status']=='cancel':
-  raise Bad('Выберите действующую отгрузку.')
+ if rec['kind']!='shipment' or rec['status']=='cancel' or not stock_items(rec['items']):
+  raise Bad('Выберите действующую отгрузку с товарами.')
  if type(p.get('rev')) is not int or rec['rev']!=p['rev']:
   raise Bad('Отгрузка изменилась. Откройте её заново.')
  if 'transport' not in p:raise Bad('Укажите данные перевозки.')
@@ -430,24 +442,34 @@ def specification_export(c,d):
 def waybill_export(c,d,portrait=False):
  if d['kind']!='shipment':raise Bad('ТОРГ-12 формируется из отгрузки.')
  if not d['posted'] or d['status']=='cancel':raise Bad('Проведите отгрузку перед выгрузкой ТОРГ-12.')
- return waybill_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,portrait)
+ goods=stock_items(d['items'])
+ if not goods:raise Bad('В отгрузке нет товаров для ТОРГ-12.')
+ return waybill_workbook(document_items(d,goods),with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,portrait)
 def upd_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':raise Bad('Проект УПД можно выгрузить только из проведённой отгрузки.')
  return upd_workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
 def supplemental_export(c,d,form):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
   raise Bad('Эта форма доступна только из действующей проведённой отгрузки.')
+ if form not in acceptance_print.FORMS:raise Bad('Неизвестная печатная форма.')
+ if not acceptance_print.selected(d,form):raise Bad('В документе нет подходящих позиций для этой формы.')
  return acceptance_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,form)
 def transport_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
   raise Bad('Проект данных перевозки доступен из действующей проведённой отгрузки.')
- return transport_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
+ goods=stock_items(d['items'])
+ if not goods:raise Bad('В отгрузке нет товаров для перевозки.')
+ return transport_print.workbook(document_items(d,goods),with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook)
 def movement_export(c,d):
  if d['kind'] not in ('shipment','return'):raise Bad('Выберите отгрузку или возврат покупателя.')
- return templates.render(app,c,d,raw=templates.example(workbook,d['kind']))
+ goods=stock_items(d['items'])
+ if not goods:raise Bad('В документе нет товаров для накладной.')
+ return templates.render(app,c,document_items(d,goods),raw=templates.example(workbook,d['kind']))
 def picking_export(c,d):
  if d['kind']!='shipment':raise Bad('Сборочный лист формируется из отгрузки.')
- return templates.render(app,c,d,raw=templates.example(workbook,'picking'))
+ goods=stock_items(d['items'])
+ if not goods:raise Bad('В отгрузке нет товаров для сборки.')
+ return templates.render(app,c,document_items(d,goods),raw=templates.example(workbook,'picking'))
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--port',type=int,default=8790);ap.add_argument('--db',type=Path,default=ROOT/'new-data'/'eska-new.sqlite');ap.add_argument('--no-browser',action='store_true');a=ap.parse_args()
  a.db=a.db.expanduser().resolve()
@@ -523,7 +545,9 @@ def main():
        elif path=='/api/catalog':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
-        r={'id':c.execute('insert into catalog(name,sku,unit,price,barcode) values(?,?,?,?,?)',(name,txt(p,'sku',70),txt(p,'unit',20) or 'шт',positive(p.get('price',0),100),txt(p,'barcode',100))).lastrowid}
+        item_type=p.get('item_type','product')
+        if item_type not in ('product','service'):raise Bad('Выберите товар или услугу.')
+        r={'id':c.execute('insert into catalog(name,sku,unit,price,barcode,item_type) values(?,?,?,?,?,?)',(name,txt(p,'sku',70),txt(p,'unit',20) or ('усл.' if item_type=='service' else 'шт'),positive(p.get('price',0),100),txt(p,'barcode',100),item_type)).lastrowid}
        elif path=='/api/clients':
         name=txt(p,'name')
         if not name:raise Bad('Укажите название.')
@@ -571,7 +595,7 @@ def main():
       elif path.startswith('/api/layout-example/'):
        kind=path[len('/api/layout-example/'):]
        if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
-       elif kind in acceptance_print.FORMS:raw=acceptance_print.layout_basis(workbook,kind)
+       elif kind in acceptance_print.EDITABLE:raw=acceptance_print.layout_basis(workbook,kind)
        elif kind==transport_print.FORM:raw=transport_print.layout_basis(workbook)
        elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
        else:raise Bad('Неизвестный вид документа.')

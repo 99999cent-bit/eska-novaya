@@ -1,8 +1,4 @@
-"""Original, editable ESKA forms for a posted shipment.
-
-An acceptance sheet covers every shipped position, not just services.
-A goods receipt describes the shipment, never certifies payment or fiscalization.
-"""
+"""Original ESKA forms for a posted shipment, with explicit line scopes."""
 from decimal import Decimal
 import math
 
@@ -10,7 +6,8 @@ from invoice_print import describe
 from order_print import amount_in_words, sheet_builder, styled_workbook
 from vat import printable_line, printable_totals
 
-FORMS={'acceptance':'Акт приёма-передачи','goods-receipt':'Товарный чек'}
+FORMS={'acceptance':'Акт приёма-передачи','service-act':'Акт оказанных услуг','goods-receipt':'Товарный чек'}
+EDITABLE={'acceptance','goods-receipt'}
 ROUTES={**{'print-'+key:(key,True) for key in FORMS},
         **{key+'-xlsx':(key,False) for key in FORMS}}
 WIDTHS=(5,18,14,14,8,11,13,11,11,15)
@@ -25,8 +22,14 @@ def table_line(row,height,values):
     row(height,[(col,value,style,end) for col,value,style,end in zip(
         ('A','B','E','F','G','H','I','J'),values,(4,5,4,7,6,7,4,6),(None,'D',None,None,None,None,None,None))])
 
+def selected(d,form):
+    if form=='service-act':return [x for x in d['items'] if x.get('item_type')=='service']
+    if form=='goods-receipt':return [x for x in d['items'] if x.get('item_type','product')=='product']
+    return list(d['items'])
+
 def layout_basis(base_workbook,form):
     """Editable tagged starting point, independently usable as a shipment layout."""
+    if form not in EDITABLE:raise ValueError('Для фильтруемого акта используйте готовую форму.')
     title=FORMS[form]
     rows,merges,row=sheet_builder()
     row(30,[('A',title.upper()+' № {{Номер}} от {{Дата}}',2,'J')])
@@ -58,12 +61,16 @@ def layout_basis(base_workbook,form):
 
 def workbook(d, parties, base_workbook, form):
     title=FORMS[form]
+    positions=selected(d,form)
+    if not positions:raise ValueError('В документе нет подходящих позиций для этой формы.')
+    d=dict(d,items=positions,total=sum(x['total'] for x in positions))
     rows, merges, row=sheet_builder()
     org=dict(parties['org'],name=d['organization'])
     payer=parties['payer']
     recipient=parties['consignee']
     shipping=d.get('shipping',{})
-    is_act=form=='acceptance'
+    service_act=form=='service-act'
+    is_act=form=='acceptance' or service_act
     money=lambda cents:Decimal(cents)/100 if cents is not None else None
     def height(value,capacity,minimum=20):
         lines=sum(max(1,math.ceil(len(line)/capacity)) for line in value.split('\n'))
@@ -73,16 +80,16 @@ def workbook(d, parties, base_workbook, form):
             row(height(value,76),[('A',label,1,'B'),('C',value,0,'J')])
     date='.'.join(reversed(d['date'][:10].split('-')))
     row(30,[('A',f'{title.upper()} № {d["num"]:05} от {date}',2,'J')])
-    field('Поставщик' if is_act else 'Продавец',describe(org))
-    field('Покупатель',describe(payer))
-    if recipient!=payer or shipping.get('buyer_receiver_override'):
+    field('Исполнитель' if service_act else 'Поставщик' if is_act else 'Продавец',describe(org))
+    field('Заказчик' if service_act else 'Покупатель',describe(payer))
+    if not service_act and (recipient!=payer or shipping.get('buyer_receiver_override')):
         field('Получатель',shipping.get('buyer_receiver_override') or describe(recipient))
     field('Основание',shipping.get('basis_override') or parties.get('basis'))
-    field('Доставка',d.get('address'))
+    field('Место оказания услуг' if service_act else 'Доставка',d.get('address'))
     row(9)
     hdr=len(rows)+1
     table_header(row)
-    for i,x in enumerate(d['items'],1):
+    for i,x in enumerate(positions,1):
         name=x['name']+('\nАрт. '+x['sku'] if x.get('sku') else '')
         _, rate, _=printable_line(d,x,org)
         table_line(row,height(name,42,24),(i,name,x['unit'],Decimal(x['qty'])/1000,
@@ -99,7 +106,13 @@ def workbook(d, parties, base_workbook, form):
     words='Сумма прописью: '+amount_in_words(d['total'])
     row(height(words,92,25),[('A',words,1,'J')])
     row(20,[('A',f'Позиций: {len(d["items"])}. Цена указана до скидки; итог — с учётом скидки и режима НДС.',0,'J')])
-    if is_act:
+    if service_act:
+        row(24,[('A','Замечания по оказанным услугам: ____________________________________',0,'J')])
+        field('От исполнителя',org.get('director'))
+        row(30,[('A','Подпись исполнителя __________________',0,'D'),
+                ('E','Подпись заказчика __________________',0,'J')])
+        row(26,[('A','Дата приёмки услуг: __________________',0,'J')])
+    elif is_act:
         row(24,[('A','Замечания при приёмке: __________________________________________',0,'J')])
         field('Передал',shipping.get('released_by') or org.get('director'))
         field('Принял',shipping.get('received_by') or shipping.get('accepted_by'))

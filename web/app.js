@@ -426,15 +426,18 @@ function balancePage(){
 function simpleTable(head,rows){
  return '<div class="scroll"><table class="journal"><thead><tr>'+head.map(t=>'<th>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 }
+const isService=x=>x?.item_type==='service';
+const serviceLine=x=>isService(x)||isService(db.catalog.find(p=>p.id===Number(x.product)));
+const hasGoods=d=>d.items.some(x=>x.product&&!serviceLine(x));
 function stockPage(){
  const stores=opts([db.settings.warehouse,...db.docs.flatMap(d=>[d.warehouse,d.target])]);
  const store=currentStore||db.settings.warehouse;
- const catalog=db.balances?.[store]||db.catalog;
+ const catalog=(db.balances?.[store]||db.catalog).filter(x=>!isService(x));
  const movements=[];
  for(const d of db.docs){
   const k={shipment:-1,return:1,receipt:1,accept:1,supplier_return:-1,transfer:-1,writeoff:-1}[d.kind];
   if(!k||!d.posted||d.status==='cancel'||d.warehouse!==store&&d.target!==store)continue;
-  for(const i of d.items)movements.push([date(d.date),openButton(d,db.titles[d.kind]+' № '+pad(d.num)),esc(i.name),qty((d.target===store?1:k)*i.qty),esc(i.unit)]);
+  for(const i of d.items)if(!isService(i))movements.push([date(d.date),openButton(d,db.titles[d.kind]+' № '+pad(d.num)),esc(i.name),qty((d.target===store?1:k)*i.qty),esc(i.unit)]);
  }
  return '<div class="bar"><h1>'+(section==='stock'?'Остатки':'Обороты')+'</h1><label>Склад <select id="stock-store">'+opt(stores,store)+'</select></label>'+(section==='stock'&&db.inventory?btn('inv-stock','Инвентаризация склада'):'')+'</div>'+(section==='stock'?simpleTable(['Наименование','Артикул','Ед.','Остаток','Резерв','Доступно'],catalog.map(x=>[esc(x.name),esc(x.sku),esc(x.unit),qty(x.on_hand),qty(x.reserved),qty(x.available)])):simpleTable(['Дата','Документ','Товар','Изменение','Ед.'],movements));
 }
@@ -470,9 +473,10 @@ function closePicker(){
 }
 function renderPickRows(){
  const needle=$('#pick-search').value.trim().toLocaleLowerCase('ru'), tokens=needle.split(/\s+/);
- const all=picker.data.rows.filter(x=>tokens.every(t=>(x.name+' '+x.sku).toLocaleLowerCase('ru').includes(t)));
+ const all=picker.data.rows.filter(x=>(!internal.includes(draft.kind)||!isService(x))&&tokens.every(t=>(x.name+' '+x.sku).toLocaleLowerCase('ru').includes(t)));
+ const stockValue=(x,key)=>isService(x)?'—':qty(x[key]);
  $('#pick-meta').textContent='Найдено: '+all.length+(all.length>200?' · уточните поиск (показаны первые 200)':'');
- $('#pick-body').innerHTML=all.slice(0,200).map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td><td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td><td><input data-pick-id="'+x.id+'" type="number" step="0.001" min="0" max="100000000" aria-label="Количество: '+esc(x.name)+'" value="'+esc(picker.selected.get(x.id)||'')+'"></td></tr>').join('');
+ $('#pick-body').innerHTML=all.slice(0,200).map(x=>'<tr><td>'+esc(x.name)+(isService(x)?' <small class="muted">Услуга</small>':'')+'</td><td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+stockValue(x,'on_hand')+'</td><td class="money">'+stockValue(x,'reserved')+'</td><td class="money">'+stockValue(x,'available')+'</td><td><input data-pick-id="'+x.id+'" type="number" step="0.001" min="0" max="100000000" aria-label="Количество: '+esc(x.name)+'" value="'+esc(picker.selected.get(x.id)||'')+'"></td></tr>').join('');
 }
 async function openPicker(){
  const wh=draft.warehouse.trim()||db.settings.warehouse, own=draft.id||draft.parent||'';
@@ -510,12 +514,12 @@ pickBox.addEventListener('click',e=>{
  if(e.target.id==='pick-close')closePicker();
 });
 function lines(){
- const prs=[['','Выберите товар'],...db.catalog.map(t=>[t.id,(t.sku?t.sku+' · ':'')+t.name])];
+ const prs=[['','Выберите товар или услугу'],...db.catalog.filter(t=>!internal.includes(draft.kind)||!isService(t)).map(t=>[t.id,(isService(t)?'Услуга · ':'')+(t.sku?t.sku+' · ':'')+t.name])];
  if(isPayment(draft.kind))return '<div class="fields">'+label('Сумма, ₽',inField('amount','number','min="0.01" step="0.01"'))+'</div>';
  const perLine=draft.kind==='order'&&db.settings.line_reserve, pickable=draft.kind!=='return', vat=['added','included'].includes(draft.vat_mode);
  return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+(!draft.parent?btn('inline','+ Товар','','data-type="catalog"'):'')+(['order','invoice','purchase','supplier_invoice'].includes(draft.kind)&&draft.items.length>1?btn('merge','Объединить одинаковые'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
  draft.items.map((x,i)=>'<tr data-line="'+i+'"><td>'+(i+1)+'</td><td><select aria-label="Товар '+(i+1)+'" data-p="product">'+opt(prs,x.product)+'</select></td><td><input data-p="qty" type="number" step="0.001" min="0.001" aria-label="Количество '+(i+1)+'" value="'+esc(x.qty)+'"></td>'+
- (perLine?'<td><input aria-label="Резерв позиции '+(i+1)+'" type="number" min="0" step="0.001" data-p="reserve_qty" '+(draft.reserve?'disabled':'')+' value="'+esc(draft.reserve?x.qty:x.reserve_qty||'0')+'"></td>':'')+
+ (perLine?(serviceLine(x)?'<td>—</td>':'<td><input aria-label="Резерв позиции '+(i+1)+'" type="number" min="0" step="0.001" data-p="reserve_qty" '+(draft.reserve?'disabled':'')+' value="'+esc(draft.reserve?x.qty:x.reserve_qty||'0')+'"></td>'):'')+
  '<td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.unit||'—')+'</td><td><input type="number" step="0.01" min="0" aria-label="Цена '+(i+1)+'" data-p="price" value="'+esc(x.price)+'"></td><td><input data-p="discount" type="number" min="0" max="100" step="0.01" aria-label="Скидка '+(i+1)+'" value="'+esc(x.discount)+'"></td>'+(vat?'<td><select aria-label="Ставка НДС '+(i+1)+'" data-p="vat_rate">'+opt(vatRates,x.vat_rate)+'</select></td>':'')+'<td class="money" data-line-sum="'+i+'">'+money(line(x))+'</td><td>'+btn('del','×','','aria-label="Убрать позицию '+(i+1)+'"')+'</td></tr>').join('')+
  '</tbody></table>'+(draft.items.length?'':'<p class="empty">Добавьте позиции из каталога</p>')+'</div>';
 }
@@ -532,14 +536,14 @@ function shipmentDetails(d){
   (key.endsWith('_date')?'type="date"':key.endsWith('_pages')?'inputmode="numeric" maxlength="5"':'maxlength="450"')+
   ' value="'+esc(box[key]||'')+'">')).join('')+
  '</div><div class="scroll"><table class="journal"><thead><tr><th>Товар</th>'+shipmentLineFields.map(([,title])=>'<th>'+title+'</th>').join('')+'</tr></thead><tbody>'+
- line.map((x,j)=>'<tr data-line="'+j+'"><td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.name||'Позиция '+(j+1))+'</td>'+shipmentLineFields.map(([key,title])=>{
+ line.map((x,j)=>serviceLine(x)?'':'<tr data-line="'+j+'"><td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.name||'Позиция '+(j+1))+'</td>'+shipmentLineFields.map(([key,title])=>{
    const tail=key==='slot'?' maxlength="100"':['okei','package'].includes(key)?'':' type="number" step="0.001" min="0"';
    return '<td><input data-p="'+key+'" aria-label="'+title+' позиции '+(j+1)+'" value="'+esc(x[key]??'')+'"'+tail+'></td>';
  }).join('')+'</tr>').join('')+'</tbody></table></div></details>';
 }
 function transportDetails(d){
  const fields=db.transportFields||[];
- if(!fields.length)return '';
+ if(!fields.length||!hasGoods(d))return '';
  const review=d.transport_review||[];
  return '<details class="formbox" id="transport-details"><summary>Данные перевозки · проект ТН</summary>'+
  '<p class="muted">Для подготовки сведений к оформлению перевозки, не ЭТрН. Номер и дата ТН, отправитель и получатель задаются в реквизитах ТОРГ-12. Массу и места укажите для каждой позиции. Время — местное, без расчёта часовых поясов.</p>'+
@@ -934,7 +938,7 @@ presetBox.addEventListener('submit',async e=>{
  finally{state.busy=false;unlock()}
 });
 async function printForm(d,type){
- const supplemental=['acceptance','goods-receipt','invoice-art','transport-draft'].includes(type);
+ const supplemental=['acceptance','service-act','goods-receipt','invoice-art','transport-draft'].includes(type);
  const id=d.id,rev=d.rev;
  const valid=()=>!supplemental||(draft?.id===id&&draft.rev===rev&&!dirty());
  const grid=await api('/api/docs/'+id+'/print-'+type+(supplemental?'?rev='+rev:''));
@@ -1102,16 +1106,18 @@ function doc(){
  const artPrint=db.invoiceArtwork&&k==='invoice'&&d.status!=='cancel'&&d.invoice_art?.director&&d.invoice_art?.stamp
   ?'<a class="btn" href="/api/docs/'+d.id+'/invoice-art-xlsx?rev='+d.rev+'" download data-saved-export>Счёт с факсимиле · Excel</a>'+btn('print-invoice-art','Счёт с факсимиле · Печать'):'';
  const specPrint=['order','invoice'].includes(k)?'<a class="btn" href="/api/docs/'+d.id+'/spec-xlsx" download data-saved-export>Спецификация · Excel</a>':'';
- const waybillPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a><a class="btn" href="/api/docs/'+d.id+'/portrait-xlsx" download data-saved-export>ТОРГ-12 · книжная A4</a>':'';
+ const goods=hasGoods(d);
+ const waybillPrint=k==='shipment'&&goods&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/waybill-xlsx" download data-saved-export>ТОРГ-12 · Excel</a><a class="btn" href="/api/docs/'+d.id+'/portrait-xlsx" download data-saved-export>ТОРГ-12 · книжная A4</a>':'';
  const updPrint=k==='shipment'&&d.posted&&d.status!=='cancel'?'<a class="btn" href="/api/docs/'+d.id+'/upd-xlsx" download data-saved-export>УПД · проект Excel</a>':'';
  const extraPrint=(deal?btn('print-deal','Печатать договор','','data-id="'+deal.source+'"'):'')+(specPrint?btn('print-spec','Печатать спецификацию'):'')+(updPrint?btn('print-upd','Печатать проект УПД'):'');
  const canPrint=!['shipment','return'].includes(k)||(d.posted&&d.status!=='cancel');
- const movement=db.layoutInfo&&canPrint&&['shipment','return'].includes(k)
+ const movement=db.layoutInfo&&canPrint&&goods&&['shipment','return'].includes(k)
   ?'<a class="btn" href="/api/docs/'+d.id+'/movement-xlsx" download data-saved-export>'+(k==='shipment'?'Расходная накладная':'Возврат покупателя')+' · Excel</a>'+(k==='shipment'?btn('print-movement','Печатать расходную накладную'):''):'';
- const picking=db.layoutInfo&&canPrint&&k==='shipment'
+ const picking=db.layoutInfo&&canPrint&&goods&&k==='shipment'
   ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
  const supplemental=db.layoutInfo&&canPrint&&k==='shipment'
-  ?[['acceptance','Акт приёма-передачи'],['goods-receipt','Товарный чек'],['transport-draft','Транспортная накладная · проект данных']].map(([key,title])=>
+  ?[['acceptance','Акт приёма-передачи'],...(d.items.some(serviceLine)?[['service-act','Акт оказанных услуг']]:[]),
+    ...(goods?[['goods-receipt','Товарный чек'],['transport-draft','Транспортная накладная · проект данных']]:[])].map(([key,title])=>
    '<a class="btn" href="/api/docs/'+d.id+'/'+key+'-xlsx?rev='+d.rev+'" download data-saved-export>'+title+' · Excel</a>'+btn('print-'+key,title+' · Печать')).join(''):'';
  const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
  const labels=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment'].includes(k)
@@ -1165,11 +1171,11 @@ function directory(){
  if(isCat)for(const id of catalogLabels)if(!list.some(x=>x.id===id))catalogLabels.delete(id);
  const pick=isCat&&db.layoutInfo?btn('catalog-labels','Ценники и этикетки ('+catalogLabels.size+')','',catalogLabels.size?'':'disabled'):'';
  const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
- (isCat?'<label>Артикул <input name="sku"></label><label>Штрихкод <input name="barcode" maxlength="100"></label><label>Единица <input name="unit" value="шт"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
+ (isCat?'<input type="hidden" name="item_type" value="'+(make==='service'?'service':'product')+'"><label>Артикул <input name="sku"></label><label>Штрихкод <input name="barcode" maxlength="100"></label><label>Единица <input name="unit" value="'+(make==='service'?'усл.':'шт')+'"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
- return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick)+'</div>'+show+
+ return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+(isCat?btn('dir-add','+ Услуга','','data-item-type="service"'):'')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick)+'</div>'+show+
  '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?(db.layoutInfo?'<th><input type="checkbox" id="catalog-label-all" aria-label="Выбрать все товары" '+(list.length&&list.every(x=>catalogLabels.has(x.id))?'checked':'')+'></th>':'')+'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
- list.map(x=>'<tr><td>'+esc(x.name)+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+qty(x.on_hand)+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
+ list.map(x=>'<tr><td>'+esc(x.name)+(isService(x)?' <small class="muted">Услуга</small>':'')+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+(isService(x)?'—':qty(x.on_hand))+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
 }
 
@@ -1536,7 +1542,7 @@ function onInput(e){
   item[prop]=t.value;
   if(prop==='product'){
    const p=db.catalog.find(x=>x.id===Number(t.value));
-   if(p){item.price=String(p.price/100);item.vat_rate='';item.slot='';}
+   if(p){item.price=String(p.price/100);item.vat_rate='';item.slot='';item.reserve_qty='0';item.item_type=p.item_type;}
    render();return;
   }
   const cell=$('[data-line-sum="'+i+'"]');if(cell)cell.textContent=money(line(item));
@@ -1681,17 +1687,17 @@ document.addEventListener('click',async e=>{
    if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте его заново.');
    await printGrid(grid,'layout-'+layout);
   }
-  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-goods-receipt','print-invoice-art','print-transport-draft'].includes(a)){
+  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-service-act','print-goods-receipt','print-invoice-art','print-transport-draft'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
    if(dirty()){notice('Сначала сохрани изменения.');return;}
    const d=draft;
-   const name=({'print-transport-draft':'transport-draft','print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?'waybill':''})[d.kind];
+   const name=({'print-transport-draft':'transport-draft','print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-service-act':'service-act','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&hasGoods(d)&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?(hasGoods(d)?'waybill':'service-act'):''})[d.kind];
    if(name){pending=true;await printForm(a==='print-deal'?docsById(b.dataset.id):d,name);return}
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
   }
   else if(a==='dir-edit'){clientForm=db.clients.find(x=>x.id===Number(b.dataset.id))||false;render();}
-  else if(a==='dir-add'||a==='dir-cancel'){if(section==='catalog')catalogForm=a==='dir-add';else clientForm=a==='dir-add';render();}
+  else if(a==='dir-add'||a==='dir-cancel'){if(section==='catalog')catalogForm=a==='dir-add'?(b.dataset.itemType||'product'):false;else clientForm=a==='dir-add';render();}
  }catch(ex){err=ex.message;render();}finally{pending=false;}
 });
 main.addEventListener('submit',async e=>{
