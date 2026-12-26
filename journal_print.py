@@ -14,16 +14,20 @@ ORDER={'billed':('Выставлено счетов',165),'paid':('Оплаче�
 END={'state':('Статус',144),'comment':('Комментарий',230)}
 MORE={'warehouse':('Склад',160),'posted':('Проведено',132),'project':('Проект',160),
       'channel':('Канал продаж',152),'address':('Адрес доставки',230),'external_code':('Внешний код',140)}
+ORDER_MARKS={'printed':('Напечатано',128),'sent':('Отправлено',128)}
 
 def defaults(kind):
     base={**BASIC,**(ORDER if kind=='order' else {}),**END}
-    return [dict(key=k,title=label,width=w,shown=k in base) for k,(label,w) in {**base,**MORE}.items()]
+    optional={**MORE,**(ORDER_MARKS if kind=='order' else {})}
+    return [dict(key=k,title=label,width=w,shown=k in base) for k,(label,w) in {**base,**optional}.items()]
 
 def view(c,kind):
     stored=c.execute('select * from journal_views where kind=?',(kind,)).fetchone()
     base=defaults(kind)
     if stored:
         body=json.loads(stored['body'])
+        existing={x['key'] for x in body['columns']}
+        body['columns'].extend(x for x in base if x['key'] not in existing)
         return dict(body,rev=stored['rev'],defaults=base)
     return dict(rev=0,size=50,pin='',columns=base,defaults=base)
 
@@ -67,7 +71,7 @@ STATUSES=dict(new='Новый',confirmed='Подтверждён',assembled='С�
 
 def field_name(key):
     key={'client':'customer','status':'state'}.get(key,key)
-    captions={**BASIC,**ORDER,**END,**MORE,'currency':('Валюта',)}
+    captions={**BASIC,**ORDER,**END,**MORE,**ORDER_MARKS,'currency':('Валюта',)}
     names={'date':'ДатаВремя','due':'ПланОтгрузки','billed':'ВыставленоСчетов',
            'channel':'КаналПродаж','address':'АдресДоставки','external_code':'ВнешнийКод'}
     return 'Строка.'+names.get(key,captions[key][0])
@@ -190,6 +194,8 @@ def report(s,c,p):
                     client=names.get(d['client'],''),currency='руб.',status=STATUSES.get(d['status'],d['status']))
         values.update(customer=values['client'],state=values['status'],
                       due='.'.join(reversed((d.get('due') or '').split('-'))) or '—')
+        if kind=='order':
+            values.update({key:'Да' if d.get(key) else 'Нет' for key in ORDER_MARKS})
         for key in keys:values.setdefault(key,'')
         return values
     if template:return custom_report(s,c,p,selected,records)

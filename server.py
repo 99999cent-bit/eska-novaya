@@ -313,6 +313,7 @@ def make(c,p):
  if kind in ('order','invoice','shipment','return'):
   body.update(project=txt(p,'project'),channel=txt(p,'channel'),address_note=txt(p,'address_note',450),external_code=txt(p,'external_code'))
  if kind=='order':
+  body.update({key:(old or {}).get(key,False) for key in workflow.ORDER_MARKS})
   body['order_snapshot']=(old.get('order_snapshot') if old and (org,client)==(old['organization'],old['client']) else None) or invoice_snapshot(c,dict(organization=org,client=client))
  if kind in VAT_KINDS:body['vat_mode']=mode
  if kind=='invoice':
@@ -540,6 +541,7 @@ def main():
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
+       elif path=='/api/order-marks':r=workflow.update_order_marks(app,c,p)
        elif path=='/api/invoice-requisites':r=update_invoice_snapshot(c,p)
        elif path=='/api/invoice-art':r=invoice_art.save(app,c,p)
        elif path=='/api/invoice-art-refresh':r=invoice_art.refresh(app,c,p)

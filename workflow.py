@@ -116,6 +116,34 @@ def contract_book(s,c,source):
     row(38,[('A','Поставщик  __________________',1,'E'),('F','Покупатель  __________________',1,'J')])
     return styled_workbook(rows,merges,(5,8,12,10,8,8,7,10,14,16),hdr,'Договор',s.workbook)
 
+ORDER_MARKS={'printed':'Напечатано','sent':'Отправлено'}
+
+def update_order_marks(s,c,p):
+    rows=p.get('rows')
+    marks=p.get('marks')
+    if not isinstance(rows,list) or not 1<=len(rows)<=500:
+        raise s.Bad('Выберите от 1 до 500 заказов.')
+    if not isinstance(marks,dict) or not marks or any(k not in ORDER_MARKS or type(v) is not bool for k,v in marks.items()):
+        raise s.Bad('Укажите допустимую отметку заказа.')
+    selected={}
+    for row in rows:
+        if not isinstance(row,dict):raise s.Bad('Ошибка выбора.')
+        d=s.get(c,s.parse_id(row.get('id')))
+        if d['kind']!='order' or type(row.get('rev')) is not int or row['rev']!=d['rev'] or d['id'] in selected:
+            raise s.Bad('Список изменился или содержит повторы. Обновите журнал.')
+        selected[d['id']]=d
+    changed=0
+    for ident,d in selected.items():
+        updates={key:value for key,value in marks.items() if d.get(key,False)!=value}
+        if not updates:continue
+        args=tuple(part for k,v in updates.items() for part in ('$.'+k,s.dump(v)))
+        slots=','.join('?,json(?)' for _ in updates)
+        c.execute('update docs set body=json_set(body,'+slots+'),rev=rev+1 where id=?',(*args,ident))
+        for key,value in updates.items():
+            history(c,ident,'Ручная отметка «'+ORDER_MARKS[key]+'» '+('установлена' if value else 'снята'))
+        changed+=1
+    return {'count':changed}
+
 def update_orders(s,c,p):
     records=p.get('rows')
     if not isinstance(records,list) or not 1<=len(records)<=500:raise s.Bad('Выберите от 1 до 500 заказов.')

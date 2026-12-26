@@ -134,7 +134,8 @@ function filters(){
  select('client','Контрагент',db.clients.map(x=>[x.id,x.name]))+select('organization','Организация',opts(db.docs.map(x=>x.organization)))+
  select('warehouse','Склад',opts(db.docs.map(x=>x.warehouse)))+select('product','Товар',db.catalog.map(x=>[x.id,x.name]))+
  (['order','invoice','purchase','supplier_invoice'].includes(section)?select('paid','Оплата',parts)+select('shipped',purchases.includes(section)?'Принято':'Отгружено',parts):'')+
- (section==='order'?input('dueStart','Отгрузка с','date')+input('dueEnd','по','date')+input('address','Адрес доставки')+input('project','Проект')+input('channel','Канал продаж')+input('contract','Договор'):'')+
+ (section==='order'?input('dueStart','Отгрузка с','date')+input('dueEnd','по','date')+input('address','Адрес доставки')+input('project','Проект')+input('channel','Канал продаж')+input('contract','Договор')+
+   select('printed','Напечатано',[['1','Да'],['0','Нет']])+select('sent','Отправлено',[['1','Да'],['0','Нет']]):'')+
  '<button class="primary">Найти</button>'+btn('filter-clear','Очистить')+'</form>';
 }
 const contains=(str,q)=>!q||String(str||'').toLocaleLowerCase('ru').includes(q.toLocaleLowerCase('ru'));
@@ -146,6 +147,7 @@ function filtered(d){
  ['address','channel','project'].every(k=>contains(d[k],f[k]))&&
  (!f.contract||contains(dealFor(d)?.number,f.contract))&&
  (!f.posted||Number(f.posted)===Number(d.posted))&&(!f.product||d.items.some(i=>i.product===Number(f.product)))&&
+ ['printed','sent'].every(k=>!f[k]||Number(f[k])===Number(Boolean(d[k])))&&
  (!f.start||d.date.slice(0,10)>=f.start)&&(!f.end||d.date.slice(0,10)<=f.end)&&
  (!f.dueStart||d.due>=f.dueStart)&&(!f.dueEnd||d.due&&d.due<=f.dueEnd)&&stage('paid')&&stage('shipped');
 }
@@ -333,9 +335,11 @@ function listDocs(){
  const pager=pages>1?'<div class="bar pager">'+btn('page-back','Назад','',pageIndex?'':'disabled')+
   '<span>Страница '+(pageIndex+1)+' из '+pages+' · строк '+all.length+'</span>'+btn('page-next','Далее','',pageIndex+1<pages?'':'disabled')+'</div>':'';
  const nums=['total','paid','shipped','billed','reserved_qty'];
- const format=(k,v)=>k==='posted'?(v?'Да':'Нет'):k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
+ const format=(k,v)=>['posted','printed','sent'].includes(k)?(v?'Да':'Нет'):k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
  const selected=all.filter(x=>selection.has(x.id));
- const statusAction=order?'<select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус'):'';
+ const statusAction=order?'<select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус')+
+  '<select id="batch-mark" aria-label="Ручная отметка">'+opt([['printed:1','Напечатано · Да'],['printed:0','Напечатано · Нет'],['sent:1','Отправлено · Да'],['sent:0','Отправлено · Нет']])+'</select>'+
+  btn('batch-order-mark','Применить отметку'):'';
  const batch=selectable&&selected.length?'<div class="bar batch">Выбрано '+selected.length+' из '+all.length+' · '+money(selected.reduce((n,x)=>n+x.total,0))+' ₽ '+statusAction+btn('uncheck','Снять выделение')+'</div>':'';
  return toolbar+batch+'<div class="scroll"><table id="doc-table" class="journal"><thead><tr>'+(selectable?'<th><input type="checkbox" aria-label="Выбрать все" id="check-all" '+(all.length&&selected.length===all.length?'checked':'')+'></th>':'')+Object.entries(cols).map(([k,t])=>'<th>'+btn('sort',t+(k===sortKey?(sign>0?' ▴':' ▾'):''),'sort','data-sort="'+k+'"')+'</th>').join('')+'</tr></thead><tbody>'+
  current.map(d=>'<tr data-doc="'+d.id+'" class="'+(selection.has(d.id)?'selected':'')+'">'+(selectable?'<td><input aria-label="Выбрать '+pad(d.num)+'" type="checkbox" data-mark="'+d.id+'" '+(selection.has(d.id)?'checked':'')+'></td>':'')+Object.keys(cols).map(k=>'<td class="'+(nums.includes(k)?'money':'')+'">'+(k==='num'?openButton(d):k==='state'?'<span class="tag '+d.status+'">'+esc(d.state)+'</span>':format(k,d[k]))+'</td>').join('')+'</tr>').join('')+
@@ -343,6 +347,19 @@ function listDocs(){
 }
 async function changeOrders(rows,values){
  await api('/api/orders',{rows:rows.map(({id,rev})=>({id,rev})),...values});await refresh();selection.clear();render();notice('Заказы обновлены');
+}
+async function setOrderMark(rows,key,value){
+ const result=await api('/api/order-marks',{rows:rows.map(({id,rev})=>({id,rev})),marks:{[key]:value}});
+ if(draft?.kind==='order'&&rows.some(x=>x.id===draft.id)){
+  draft=fromSaved(await api('/api/docs/'+draft.id));snapshot=JSON.stringify(draft);
+ }
+ await refresh();render();notice(result.count?'Отметка сохранена':'Отметки уже соответствуют выбору');
+}
+function orderMarkControls(d){
+ return '<details class="info"><summary>Ручные отметки</summary><p>Отметьте заказ после печати или отправки. Отметки хранятся в журнале.</p><div class="bar">'+
+ [['printed','Напечатано'],['sent','Отправлено']].map(([key,title])=>
+  btn('card-order-mark',title+': '+(d[key]?'да':'нет'),'','data-field="'+key+'" aria-pressed="'+Boolean(d[key])+'"')).join('')+
+ '</div></details>';
 }
 main.addEventListener('change',e=>{
  const t=e.target;
@@ -1144,6 +1161,7 @@ function doc(){
  (['order','purchase','invoice','supplier_invoice'].includes(k)?label(k==='order'?'План. дата отгрузки':k==='purchase'?'План. дата приёмки':'Срок оплаты',inField('due','date')):'')+
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
+ (k==='order'&&d.id?orderMarkControls(d):'')+
  (k==='invoice'?invoiceReqStatus(d):['order','shipment'].includes(k)?documentArtStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+
@@ -1636,6 +1654,16 @@ document.addEventListener('click',async e=>{
   else if(a==='uncheck'){selection.clear();render()}
   else if(a==='journal-export'||a==='journal-print'){pending=true;await exportJournal(a==='journal-print')}
   else if(a==='change-status'){pending=true;await changeOrders(visible.filter(d=>selection.has(d.id)),{status:$('#batch-status').value})}
+  else if(a==='batch-order-mark'){
+   pending=true;
+   const [key,value]=$('#batch-mark').value.split(':');
+   await setOrderMark(visible.filter(d=>selection.has(d.id)),key,value==='1');
+  }
+  else if(a==='card-order-mark'){
+   if(dirty()){notice('Сначала сохрани изменения.');return;}
+   pending=true;const key=b.dataset.field;
+   await setOrderMark([draft],key,!draft[key]);
+  }
   else if(['today','prev','next'].includes(a)){
    const [y,m]=month.split('-').map(Number);
    month=a==='today'?today().slice(0,7):new Date(Date.UTC(y,m-1+(a==='next'?1:-1),1)).toISOString().slice(0,7);render()
