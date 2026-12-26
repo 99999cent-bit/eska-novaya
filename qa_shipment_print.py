@@ -46,6 +46,32 @@ def run():
     assert (data[4],data[6],data[7],data[8],data[9],data[11],data[12],data[14])==('796',2,1,3.125,2,810,'Без НДС',810),data
     spec=sheet(api(f'docs/{invoice["id"]}/spec-xlsx'))
     assert spec.title=='Спецификация' and 1620 in [v for r in spec.values for v in r]
+    api('deals',dict(source=order['id'],source_rev=order['rev'],date='2026-12-01',days=4,unit='work'))
+    basis=api('layout-example/spec')
+    controls=sheet(basis)
+    assert controls['B7'].value=='{{ТоварСоСкидкой}}' and controls.print_title_rows=='$6:$6'
+    assert list(controls.merged_cells.ranges)
+    large=api('docs',dict(kind='order',posted=True,client=client,vat_mode='included',
+        items=[dict(product=pid,qty='1.25',price='450',discount='10',vat_rate=('20' if i%2 else '10')) for i in range(60)]))
+    for kind,docs in (('order',(order,large)),('invoice',(invoice,))):
+     layout=api('layouts',dict(kind=kind,title='Учебная спецификация',file=base64.b64encode(basis).decode()))['id']
+     for document in docs:
+      ident=document['id']
+      actual=sheet(api(f'docs/{ident}/layout-{layout}'))
+      standard=sheet(api(f'docs/{ident}/spec-xlsx'))
+      assert [r for r in actual.values if isinstance(r[0],int)]==[r for r in standard.values if isinstance(r[0],int)]
+      assert next(r[-1] for r in actual.values if r[0]=='Итого:')==document['total']/100
+      assert '{{' not in str(list(actual.values)) and actual.print_title_rows=='$6:$6'
+      packet=api(f'docs/{ident}/packet')
+      entry=next(f for f in packet['documents'][0]['forms'] if f['form']==f'layout-{layout}')
+      selected=api('packet-print',dict(source=ident,rev=packet['rev'],
+          rows=[dict(id=ident,form=entry['form'],version=entry['version'],copies=1)]))
+      assert 'СПЕЦИФИКАЦИЯ' in str(selected[0]['grid']['pages'])
+      if document==large:
+       assert len([r for r in actual.values if isinstance(r[0],int)])==60
+       assert 'В т. ч. НДС ' in str(list(actual.values))
+      else:
+       assert 'Д-00001' in str(list(actual.values))
     (path/'torg12.xlsx').write_bytes(f)
     if shutil.which('soffice') and shutil.which('pdfinfo'):
      subprocess.run(['soffice','-env:UserInstallation='+(path/'lo').as_uri(),'--headless','--convert-to','pdf','--outdir',str(path),str(path/'torg12.xlsx')],check=True,capture_output=True,timeout=45)
@@ -57,6 +83,11 @@ def run():
      exe=os.environ.get('CHROMIUM') or None
      br=pw.chromium.launch(executable_path=exe,args=['--no-sandbox'])
      browser=br.new_page(viewport=dict(width=390,height=844),has_touch=True,is_mobile=True,accept_downloads=True)
+     browser.goto(root)
+     browser.get_by_role('button',name='Моя компания',exact=True).click()
+     browser.get_by_role('button',name='Печатные формы',exact=True).click()
+     with browser.expect_download() as grab:browser.get_by_role('link',name='Основа спецификации',exact=True).click()
+     assert sheet(grab.value.path().read_bytes())['B7'].value=='{{ТоварСоСкидкой}}'
      browser.goto((ROOT/'docs/index.html').as_uri())
      browser.get_by_role('button',name='Отгрузки',exact=True).click()
      browser.get_by_role('button',name='00001',exact=True).click()

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from invoice_print import ORG_FIELDS, CLIENT_FIELDS, invoice_workbook
-from shipment_print import SHIPMENT_FIELDS, UNIT_CODES, waybill_workbook, specification_workbook
+from shipment_print import SHIPMENT_FIELDS, UNIT_CODES, waybill_workbook, specification_workbook, specification_basis
 import torg12
 from upd_print import UPD_FIELDS, upd_workbook
 from vat import MODES, RATES, KINDS as VAT_KINDS, vat_mode, line_amount
@@ -617,6 +617,7 @@ def main():
        if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
        elif kind in acceptance_print.FORMS:raw=acceptance_print.layout_basis(workbook,kind)
        elif kind==transport_print.FORM:raw=transport_print.layout_basis(workbook)
+       elif kind=='spec':raw=specification_basis(workbook)
        elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
        else:raise Bad('Неизвестный вид документа.')
        filename+='-'+kind

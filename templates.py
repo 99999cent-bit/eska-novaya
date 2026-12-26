@@ -7,6 +7,7 @@ import math,re,zipfile
 import movement_print,torg12,template_tags,legacy_xls,print_styles,transport_print,invoice_art
 from torg12 import basis_details
 from invoice_print import describe
+from shipment_print import discounted_name
 from order_print import amount_in_words,sheet_builder,styled_workbook,column_name,column_number
 from vat import printable_line,printable_totals
 
@@ -43,7 +44,7 @@ SHIPPING_TOKENS={'ДоверенностьНомер':'authority_no','Довер
                  'ОКПОГрузополучателя':'receiver_okpo','ОКПОГрузоотправителя':'shipper_okpo'}
 FIXED+=tuple(SHIPPING_TOKENS)
 LINE+=('БезНДССтроки','ОКЕИ','Упаковка','Мест','Брутто','ТоварСПараметрами','Штрихкод','Ячейка')
-LINE+=('Нетто','ВОдномМесте')
+LINE+=('Нетто','ВОдномМесте','ТоварСоСкидкой')
 MAX_COLS=64
 WAYBILL_FIELDS=tuple(torg12.FORM_FIELDS.values())
 WAYBILL_LINES=('НаименованиеТОРГ','КодОКЕИ','ЦенаБезНДС')
@@ -515,7 +516,7 @@ def render(s,c,d,ident=None,*,raw=None):
             '' if net is None else Decimal(net)/100,x.get('okei',''),x.get('package',''),
             *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('packages','gross_mass')),name,
             x.get('barcode',''),x.get('slot',''),
-            *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package'))]))
+            *('' if x.get(k) is None else Decimal(x[k])/1000 for k in ('net_mass','per_package')),discounted_name(x)]))
         values.update(template_tags.line_values(s,c,d,x))
         if detailed:
             _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)

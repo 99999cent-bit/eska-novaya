@@ -27,25 +27,43 @@ UNIT_CODES={'шт':'796','кг':'166','уп':'778','м':'006','л':'112','ком
 def dt(d):return '.'.join(reversed(d['date'][:10].split('-')))
 def dec(k,s=100):return Decimal(k)/s
 
-def specification_workbook(d,parties,base):
+def discounted_name(x):
+ return x['name']+(f' (скидка {dec(x["discount"]):g}%)' if x.get('discount') else '')
+
+
+def specification_sheet(base,heading,supplier,buyer,contract,positions,total,tax,words):
  rows,merges,row=sheet_builder()
- row(28,[('A',f'СПЕЦИФИКАЦИЯ к документу № {d["num"]:05} от {dt(d)}',2,'J')])
- row(24,[('A','Поставщик: '+describe(dict(parties['org'],name=d['organization'])),1,'J')])
- row(31,[('A','Покупатель: '+describe(parties['payer']),0,'J')])
- if parties.get('contract'):row(28,[('A',parties['contract'],1,'J')])
+ row(28,[('A',heading,2,'J')])
+ row(24,[('A','Поставщик: '+supplier,1,'J')])
+ row(31,[('A','Покупатель: '+buyer,0,'J')])
+ if contract:row(28,[('A',contract,1,'J')])
  row(11)
  hdr=len(rows)+1
  row(23,[('A','№',3,None),('B','Наименование',3,'E'),('F','Артикул',3,None),('G','Цена',3,None),('H','Количество',3,None),('I','Ед. изм.',3,None),('J','Сумма',3,None)])
- for i,x in enumerate(d['items'],1):
-  name=x['name']+(f' (скидка {dec(x["discount"]):g}%)' if x.get('discount') else '')
-  row(min(115,max(23,14*math.ceil(len(name)/53))),[('A',i,4,None),('B',name,5,'E'),('F',x.get('sku',''),5,None),('G',dec(x['price']),6,None),
-       ('H',dec(x['qty'],1000),7,None),('I',x['unit'],4,None),('J',dec(x['total']),6,None)])
- row(23,[('A','Итого:',9,'I'),('J',dec(d['total']),8,None)])
- _, tax, caption=printable_totals(d,parties['org'])
- if tax is not None:row(20,[('A',caption,9,'I'),('J',dec(tax),8,None)])
- row(24,[('A','Итого прописью: '+amount_in_words(d['total']),1,'J')])
+ for number,name,sku,price,qty,unit,amount in positions:
+  row(min(115,max(23,14*math.ceil(len(name)/53))),[('A',number,4,None),('B',name,5,'E'),('F',sku,5,None),('G',price,6,None),
+       ('H',qty,7,None),('I',unit,4,None),('J',amount,6,None)])
+ row(23,[('A','Итого:',9,'I'),('J',total,8,None)])
+ if tax:row(20,[('A',tax[0],9,'I'),('J',tax[1],8,None)])
+ row(24,[('A','Итого прописью: '+words,1,'J')])
  row(23,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
  return styled_workbook(rows,merges,(5,7,23,9,10,13,11,11,9,14),hdr,'Спецификация',base)
+
+
+def specification_workbook(d,parties,base):
+ _,tax,caption=printable_totals(d,parties['org'])
+ positions=((i,discounted_name(x),x.get('sku',''),dec(x['price']),dec(x['qty'],1000),x['unit'],dec(x['total']))
+            for i,x in enumerate(d['items'],1))
+ return specification_sheet(base,f'СПЕЦИФИКАЦИЯ к документу № {d["num"]:05} от {dt(d)}',
+      describe(dict(parties['org'],name=d['organization'])),describe(parties['payer']),parties.get('contract'),
+      positions,dec(d['total']),(caption,dec(tax)) if tax is not None else None,amount_in_words(d['total']))
+
+
+def specification_basis(base):
+ positions=[('{{№}}','{{ТоварСоСкидкой}}','{{Артикул}}','{{Цена}}','{{Количество}}','{{Ед}}','{{Сумма}}')]
+ return specification_sheet(base,'СПЕЦИФИКАЦИЯ к документу № {{Номер}} от {{Дата}}','{{Поставщик}}',
+      '{{Покупатель}}','{{Договор}}',positions,'{{Итого}}',('{{НалогТекст}}',None),'{{Прописью}}')
+
 
 def waybill_workbook(d,p,base,portrait=False):
  if portrait:return torg12.workbook(d,p,base,UNIT_CODES)
