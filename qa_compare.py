@@ -5,8 +5,8 @@ import subprocess
 import sys
 import tempfile
 
-from openpyxl import Workbook
-from openpyxl.styles import Font
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Border, Font, PatternFill, Side
 from openpyxl.worksheet.pagebreak import Break
 
 from compare_exports import read, compare
@@ -73,13 +73,26 @@ def test_print_exports(folder):
     from order_print import order_workbook
     from print_packet import available, pdf
     from compare_pdf import compare as compare_pages
-    if not available():
-        return
     goods=dict(product=1,name='Synthetic product',sku='DEMO',unit='шт',
                qty=1250,price=4000,discount=0,total=5000)
     order=dict(id=1,num=1,kind='order',items=[goods]*60,total=300000,
                organization='Synthetic organization',date='2026-12-26T10:00',
                address='Synthetic address',warehouse='Demo',vat_mode='without')
+    source=folder/'order-original.xlsx'
+    source.write_bytes(order_workbook(order,'Synthetic customer',server.workbook))
+    changed=folder/'order-modified.xlsx'
+    book=load_workbook(source)
+    sheet=book.active
+    address='B'+str(sheet.max_row+2)
+    sheet[address].border=Border(bottom=Side(style='thin'))
+    sheet.oddFooter.right.text='Synthetic pagination &P'
+    book.save(changed)
+    assert set(compare(read(source),read(changed)))=={
+        (1,'blank_layout',address),(1,'page_text.oddFooter',''),
+    }
+    print('PASS: layout differences in the exported 60-line order workbook with the original values intact.')
+    if not available():
+        return
     def export(name, data):
         path=folder/(name+'.pdf')
         raw=order_workbook(data,'Synthetic customer',server.workbook)
@@ -131,6 +144,35 @@ def test(folder):
     for key in ('row 2','column C','print_title_rows','merge B2','value C3','format C3','font B2','row_breaks','orientation'):
         assert key in changes,key
     print('PASS: values, numeric types, geometry, formatting, orientation and breaks. No sheet names or values printed.')
+    layout_a=folder/'layout-a.xlsx'
+    layout_b=folder/'layout-b.xlsx'
+    blank=Workbook()
+    form=blank.active
+    form.merge_cells('A1:B2')
+    form['A1'].border=Border(right=Side(style='thin',color='FF0000'))
+    form['B3'].fill=PatternFill('solid',fgColor='FFFF99')
+    form.oddFooter.center.text='PRIVATE-FOOTER &P'
+    blank.save(layout_a)
+    form['A1'].border=Border(right=Side(style='thin',color='0000FF'))
+    form['B3'].fill=PatternFill('solid',fgColor='CCEEFF')
+    form['D4'].number_format='0.00'
+    form.evenFooter.center.text='PRIVATE-EVEN'
+    form.HeaderFooter.differentOddEven=True
+    form.oddFooter.center.size=14
+    form.sheet_format.defaultRowHeight=19
+    form.print_options.horizontalCentered=True
+    form.print_options.gridLines=True
+    blank.save(layout_b)
+    diff=set(compare(read(layout_a),read(layout_b)))
+    assert diff=={
+        (1,'blank_layout','A1'),(1,'blank_layout','B1'),(1,'blank_layout','B2'),(1,'blank_layout','B3'),
+        (1,'sheet_format.defaultRowHeight',''),(1,'print_options.horizontalCentered',''),
+        (1,'print_options.gridLines',''),(1,'page_text.oddFooter',''),(1,'page_text.evenFooter',''),
+        (1,'page_text.differentOddEven',''),
+    },diff
+    assert 'PRIVATE' not in cli(layout_a,layout_b,1)
+    assert not list(compare(read(layout_a),read(layout_b),legacy=True))
+    print('PASS: empty borders and fills, merged edges, default row height, print options, private footer text omitted.')
     from PIL import Image as PILImage,PngImagePlugin
     from openpyxl.drawing.image import Image
     def picture(file,color,anchor,metadata=''):

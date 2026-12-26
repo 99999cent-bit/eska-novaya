@@ -43,6 +43,29 @@ def image_features(sheet):
         yield ('image_pixels',ref),detail
 
 
+def cell_style(cell,shade):
+    f=cell.font
+    fill=cell.fill
+    if hasattr(fill,'patternType') and fill.patternType is None:
+        detail=(None,)
+    elif hasattr(fill,'patternType'):
+        detail=(fill.patternType,shade(fill.fgColor),shade(fill.bgColor) if fill.patternType!='solid' else None)
+    else:
+        detail=(fill.type,fill.degree,fill.left,fill.right,fill.top,fill.bottom,
+                tuple((stop.position,shade(stop.color)) for stop in fill.stop))
+    sides=[getattr(cell.border,k,None) for k in ('left','top','right','bottom','diagonal','start','end')]
+    return {
+        'font_color':shade(f.color,'#000000'),
+        'font_decoration':(f.u,bool(f.strike),f.vertAlign),
+        'fill':detail,
+        'format':cell.number_format,
+        'wrap':bool(cell.alignment.wrap_text),
+        'alignment':tuple(getattr(cell.alignment,k) for k in ('horizontal','vertical','indent','textRotation','shrinkToFit')),
+        'border':tuple(getattr(side,'style',None) for side in sides)+(bool(cell.border.diagonalUp),bool(cell.border.diagonalDown)),
+        'border_color':tuple(shade(side.color,'#000000') if side is not None and side.style else None for side in sides),
+    }
+
+
 def xlsx(book):
     root=ET.fromstring(book.loaded_theme) if book.loaded_theme else None
     theme,theme_fonts=print_styles.theme_info(root)
@@ -57,6 +80,8 @@ def xlsx(book):
                 yield (index,'column',get_column_letter(col)),(size.width,bool(size.hidden))
         for row,size in sheet.row_dimensions.items():
             yield (index,'row',str(row)),(size.height,bool(size.hidden))
+        for key in ('baseColWidth','defaultColWidth','defaultRowHeight','zeroHeight'):
+            yield (index,'sheet_format.'+key,''),getattr(sheet.sheet_format,key)
         for area in sheet.merged_cells.ranges:
             yield (index,'merge',cell_ref(area.min_row,area.min_col)),(area.max_row,area.max_col)
         for key in ('print_title_rows','print_title_cols','print_area'):
@@ -66,33 +91,31 @@ def xlsx(book):
         yield (index,'fitToPage',''),sheet.sheet_properties.pageSetUpPr.fitToPage if sheet.sheet_properties.pageSetUpPr else None
         for key in ('left','right','top','bottom','header','footer'):
             yield (index,'margin.'+key,''),getattr(sheet.page_margins,key)
+        for key in ('horizontalCentered','verticalCentered','headings','gridLines'):
+            yield (index,'print_options.'+key,''),bool(getattr(sheet.print_options,key))
+        for key in ('oddHeader','oddFooter','evenHeader','evenFooter','firstHeader','firstFooter'):
+            yield (index,'page_text.'+key,''),str(getattr(sheet,key))
+        for key in ('differentOddEven','differentFirst','scaleWithDoc','alignWithMargins'):
+            default=key in ('scaleWithDoc','alignWithMargins')
+            value=getattr(sheet.HeaderFooter,key)
+            yield (index,'page_text.'+key,''),default if value is None else value
         for key in ('row_breaks','col_breaks'):
             yield (index,key,''),tuple((b.id,b.min,b.max) for b in getattr(sheet,key).brk)
         if sheet.max_row*sheet.max_column>2000000:raise ValueError('Уменьшите диапазон таблицы.')
-        for row in sheet.iter_rows():
-            for cell in row:
-                if cell.value is None:continue
-                addr=cell.coordinate
-                value=(cell.data_type,cell.value) if cell.data_type in ('f','e') else typed(cell.value)
-                yield (index,'value',addr),value
-                f=cell.font
-                yield (index,'font',addr),(theme_fonts.get(f.scheme,f.name),f.sz,bool(f.b),bool(f.i))
-                yield (index,'font_color',addr),shade(f.color,'#000000')
-                yield (index,'font_decoration',addr),(f.u,bool(f.strike),f.vertAlign)
-                fill=cell.fill
-                if hasattr(fill,'patternType') and fill.patternType is None:
-                    detail=(None,)
-                elif hasattr(fill,'patternType'):
-                    detail=(fill.patternType,shade(fill.fgColor),shade(fill.bgColor) if fill.patternType!='solid' else None)
-                else:
-                    detail=(fill.type,fill.degree,fill.left,fill.right,fill.top,fill.bottom,tuple((stop.position,shade(stop.color)) for stop in fill.stop))
-                yield (index,'fill',addr),detail
-                yield (index,'format',addr),cell.number_format
-                yield (index,'wrap',addr),bool(cell.alignment.wrap_text)
-                yield (index,'alignment',addr),tuple(getattr(cell.alignment,k) for k in ('horizontal','vertical','indent','textRotation','shrinkToFit'))
-                yield (index,'border',addr),tuple(getattr(getattr(cell.border,k,None),'style',None) for k in ('left','top','right','bottom'))
-                yield (index,'border_color',addr),tuple(shade(side.color,'#000000') if side is not None and side.style else None
-                    for side in (getattr(cell.border,k,None) for k in ('left','top','right','bottom')))
+        for cell in sheet._cells.values():
+            addr=cell.coordinate
+            if cell.value is None:
+                if cell.has_style:
+                    style=cell_style(cell,shade)
+                    if style['fill']!=(None,) or any(style['border'][:-2]):
+                        yield (index,'blank_layout',addr),tuple(style[k] for k in ('fill','border','border_color'))
+                continue
+            value=(cell.data_type,cell.value) if cell.data_type in ('f','e') else typed(cell.value)
+            yield (index,'value',addr),value
+            f=cell.font
+            yield (index,'font',addr),(theme_fonts.get(f.scheme,f.name),f.sz,bool(f.b),bool(f.i))
+            for key,detail in cell_style(cell,shade).items():
+                yield (index,key,addr),detail
 
 
 def xls(book):
