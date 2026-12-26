@@ -99,6 +99,7 @@ def run(folder):
             expect(page.locator('#main')).to_contain_text('Кабель HDMI')
             assert not page.locator('#importbox').is_visible()
             check_addresses(folder,api,upload,page,first['id'])
+            check_document_lines(folder,api,upload,page,first['id'])
             browser.close()
         print('PASS: XLSX/CSV preview, mapping, duplicate policy, atomic rollback, update-only, catalog and client export/import, browser workflow.')
     finally:
@@ -151,6 +152,73 @@ def check_addresses(folder,api,upload,page,client):
     assert len(entries)==2 and not entries[0]['default'] and entries[1]['default']
     assert entries[1]['address_note']=='Новый комментарий' and entries[1]['delivery_address']['postal_code']=='001235'
     print('PASS: address import UI, XLSX round trip, textual postal codes, default reassignment, duplicates and multi-client rollback.')
+
+
+def check_document_lines(folder,api,upload,page,client):
+    source=folder/'shipment-lines.csv'
+    header='Артикул;Количество;Цена;Скидка, %;НДС\n'
+    source.write_text(header+'K-1;1,250;;5;20%\nK-1;2;120,50;0;10%\n',encoding='utf-8')
+    api('catalog',dict(name='Демо с общим артикулом',sku='AMB'))
+    api('catalog',dict(name='Второй с общим артикулом',sku='AMB'))
+    workbook=load_workbook(io.BytesIO(api('import-example/document-lines')))
+    assert 'Количество' in next(workbook.active.values)
+    spreadsheet=folder/'lines.xlsx'
+    workbook.active.delete_rows(2)
+    workbook.active.append(['','K-1','','',2.5,120.50,5,'20%'])
+    workbook.save(spreadsheet)
+
+    def apply(path):
+        state=upload(path,'document-lines')
+        return api('import-apply',dict(token=state['token'],mapping=state['mapping'],match='auto',duplicates='reject'))
+
+    before=api('data')
+    result=apply(spreadsheet)['items']
+    assert result[0]['qty']=='2.5' and result[0]['discount']=='5'
+    for row in ('AMB;1;;0;20','NONE;1;;0;20','K-1;0;;0;20','K-1;1.1234;;0;20',
+                'K-1;1;2.555;0;20','K-1;1;;101;20','K-1;1;;1;19'):
+        invalid=folder/'bad-lines.csv'
+        invalid.write_text(header+'K-1;1;;0;20\n'+row+'\n',encoding='utf-8')
+        try:apply(invalid)
+        except HTTPError as ex:assert ex.code==400
+        else:raise AssertionError('The invalid positions were accepted')
+    for key in ('docs','catalog','importHistory'):
+        assert api('data')[key]==before[key]
+    def click(name):page.get_by_role('button',name=name,exact=True).click()
+    click('Продажи');click('+ Заказ покупателя')
+    page.get_by_label('Контрагент',exact=True).select_option(str(client))
+    page.get_by_label('Режим НДС',exact=True).select_option('included')
+    click('Импорт позиций')
+    page.locator('#import-upload input[type=file]').set_input_files(invalid)
+    click('Продолжить');click('Добавить в документ')
+    expect(page.locator('#import-apply [role=alert]')).to_contain_text('Строка 3')
+    click('Отмена')
+    expect(page.locator('[data-line]')).to_have_count(0)
+    click('Импорт позиций')
+    page.locator('#import-upload input[type=file]').set_input_files(source)
+    click('Продолжить');click('Добавить в документ')
+    expect(page.locator('[data-line]')).to_have_count(2)
+    expect(page.get_by_label('Цена 1',exact=True)).to_have_value('399.5')
+    expect(page.get_by_label('Цена 2',exact=True)).to_have_value('120.50')
+    assert api('data')['docs']==before['docs']
+    click('Сохранить')
+    expect(page.locator('#toast')).to_contain_text('Документ сохранён')
+    order=next(d for d in api('data')['docs'] if d['kind']=='order')
+    assert [(x['qty'],x['discount'],x['vat_rate']) for x in order['items']]==[(1250,500,'20'),(2000,0,'10')]
+    page.locator('summary').filter(has_text='Создать документ').click()
+    click('Счёт покупателю')
+    expect(page.get_by_role('button',name='Импорт позиций',exact=True)).to_have_count(0)
+    click('Отгрузки');click('+ Отгрузка')
+    page.get_by_label('Контрагент',exact=True).select_option(str(client))
+    page.get_by_label('Проведено',exact=True).uncheck()
+    click('Импорт позиций')
+    page.locator('#import-upload input[type=file]').set_input_files(spreadsheet)
+    click('Продолжить');click('Добавить в документ')
+    expect(page.get_by_label('Количество 1',exact=True)).to_have_value('2.5')
+    click('Сохранить')
+    expect(page.locator('#toast')).to_contain_text('Документ сохранён')
+    shipment=next(d for d in api('data')['docs'] if d['kind']=='shipment')
+    assert shipment['items'][0]['qty']==2500 and not shipment['posted']
+    print('PASS: document-line XLSX and CSV, strict validation, catalog price, duplicate lines, draft-only import and saved VAT.')
 
 
 if __name__=='__main__':

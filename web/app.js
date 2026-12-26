@@ -435,6 +435,7 @@ function canPriceLines(d){
  if(d.kind==='shipment'&&d.parent)return false;
  return !d.id||!db.docs.some(x=>x.parent===d.id)&&!db.deals?.some(x=>x.source===d.id);
 }
+const canImportLines=d=>!d?.parent&&canPriceLines(d);
 function canSaveCatalogPrices(d){
  return d?.id&&['order','invoice','shipment'].includes(d.kind)&&d.status!=='cancel'&&d.items.some(x=>x.product);
 }
@@ -759,7 +760,7 @@ function lines(){
  const prs=[['','Выберите товар или услугу'],...db.catalog.filter(t=>!internal.includes(draft.kind)||!isService(t)).map(t=>[t.id,(isService(t)?'Услуга · ':'')+(t.sku?t.sku+' · ':'')+t.name])];
  if(isPayment(draft.kind))return '<div class="fields">'+label('Сумма, ₽',inField('amount','number','min="0.01" step="0.01"'))+'</div>';
  const perLine=draft.kind==='order'&&db.settings.line_reserve, pickable=draft.kind!=='return', vat=['added','included'].includes(draft.vat_mode);
- return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+(!draft.parent?btn('inline','+ Товар','','data-type="catalog"'):'')+(['order','invoice','purchase','supplier_invoice'].includes(draft.kind)&&draft.items.length>1?btn('merge','Объединить одинаковые'):'')+(canPriceLines(draft)&&draft.items.some(x=>x.product)?btn('line-price','Расценить')+btn('line-discount','Скидка'):'')+(canSaveCatalogPrices(draft)?btn('catalog-prices','Сохранить цены'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
+ return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+(!draft.parent?btn('inline','+ Товар','','data-type="catalog"'):'')+(['order','invoice','purchase','supplier_invoice'].includes(draft.kind)&&draft.items.length>1?btn('merge','Объединить одинаковые'):'')+(canPriceLines(draft)&&draft.items.some(x=>x.product)?btn('line-price','Расценить')+btn('line-discount','Скидка'):'')+(canSaveCatalogPrices(draft)?btn('catalog-prices','Сохранить цены'):'')+(db.layoutInfo&&canImportLines(draft)?btn('import-open','Импорт позиций','','data-kind="document-lines"'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
  draft.items.map((x,i)=>'<tr data-line="'+i+'"><td>'+(i+1)+'</td><td><select aria-label="Товар '+(i+1)+'" data-p="product">'+opt(prs,x.product)+'</select></td><td><input data-p="qty" type="number" step="0.001" min="0.001" aria-label="Количество '+(i+1)+'" value="'+esc(x.qty)+'"></td>'+
  (perLine?(serviceLine(x)?'<td>—</td>':'<td><input aria-label="Резерв позиции '+(i+1)+'" type="number" min="0" step="0.001" data-p="reserve_qty" '+(draft.reserve?'disabled':'')+' value="'+esc(draft.reserve?x.qty:x.reserve_qty||'0')+'"></td>'):'')+
  '<td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.unit||'—')+'</td><td><input type="number" step="0.01" min="0" aria-label="Цена '+(i+1)+'" data-p="price" value="'+esc(x.price)+'"></td><td><input data-p="discount" type="number" min="0" max="100" step="0.01" aria-label="Скидка '+(i+1)+'" value="'+esc(x.discount)+'"></td>'+(vat?'<td><select aria-label="Ставка НДС '+(i+1)+'" data-p="vat_rate">'+opt(vatRates,x.vat_rate)+'</select></td>':'')+'<td class="money" data-line-sum="'+i+'">'+money(line(x))+'</td><td>'+btn('del','×','','aria-label="Убрать позицию '+(i+1)+'"')+'</td></tr>').join('')+
@@ -1429,9 +1430,11 @@ function directory(){
 }
 
 const importBox=document.createElement('dialog');importBox.id='importbox';document.body.append(importBox);
-let importState=null;
+let importState=null,importSource=null;
 function openImport(kind){
- const title={catalog:'товаров',clients:'контрагентов',addresses:'адресов доставки'}[kind];
+ const title={catalog:'товаров',clients:'контрагентов',addresses:'адресов доставки','document-lines':'позиций'}[kind];
+ if(kind==='document-lines'&&!canImportLines(draft))throw Error('Для этого документа импорт позиций недоступен.');
+ importSource=kind==='document-lines'?draft:null;
  importBox.innerHTML='<form id="import-upload"><h2>Импорт '+title+' из Excel или CSV</h2><input type="hidden" name="kind" value="'+kind+'">'+
  '<p class="info">Сначала загрузите 5–10 тестовых строк и проверьте предпросмотр. Импорт выполняется одной операцией. При ошибке изменения не сохраняются.</p>'+
  '<label>Файл <input name="file" type="file" accept=".xlsx,.csv" required></label><p><a href="/api/import-example/'+kind+'" download>Скачать пример Excel</a></p>'+
@@ -1441,6 +1444,7 @@ function openImport(kind){
 const importFieldOptions=(fields,selected)=>'<option value="">Не загружать</option>'+fields.map(([key,title])=>'<option value="'+esc(key)+'" '+(key===selected?'selected':'')+'>'+esc(title)+'</option>').join('');
 function importPreview(data,name){
  importState={...data,name};
+ const lineImport=data.kind==='document-lines';
  const matchNames={auto:'Автоматически',code:'По коду',name:'По наименованию',external_code:'По внешнему коду',barcode:'По штрихкоду',sku:'По артикулу',inn:'По ИНН',
   client_code:'По коду контрагента',client_name:'По имени контрагента'};
  const mappings=data.headers.map((header,index)=>{
@@ -1450,10 +1454,11 @@ function importPreview(data,name){
  const preview='<div class="scroll"><table class="journal"><thead><tr>'+data.headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+data.sample.map(row=>'<tr>'+data.headers.map((_,i)=>'<td>'+esc(row[i]||'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  importBox.innerHTML='<form id="import-apply"><h2>Предпросмотр импорта</h2><p>Строк данных: <b>'+data.rows+'</b>. Сопоставьте колонки и выберите способ поиска существующих записей.</p>'+
  (data.kind==='addresses'?'<p>Адрес обновляется по названию у найденного контрагента. Адреса, отсутствующие в файле, сохраняются.</p>':'')+
+ (lineImport?'<p>Строки добавляются в черновик в порядке файла. Повторяющиеся позиции сохраняются отдельными строками.</p>':'')+
  '<div class="import-map">'+mappings+'</div><div class="pair"><label>Искать существующие записи<select name="match">'+data.match.map(x=>'<option value="'+x+'">'+esc(matchNames[x]||x)+'</option>').join('')+'</select></label>'+
- '<label>Повторы в загружаемом файле<select name="duplicates"><option value="reject">Остановить импорт</option><option value="first">Оставить первую строку</option><option value="last">Оставить последнюю строку</option></select></label></div>'+
- '<label><input type="checkbox" name="update_only"> Обновить только существующие записи и не создавать новые</label>'+preview+
- '<div class="bar"><button class="primary">Выполнить импорт</button>'+btn('import-back','Назад')+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
+ (lineImport?'':'<label>Повторы в загружаемом файле<select name="duplicates"><option value="reject">Остановить импорт</option><option value="first">Оставить первую строку</option><option value="last">Оставить последнюю строку</option></select></label>')+'</div>'+
+ (lineImport?'':'<label><input type="checkbox" name="update_only"> Обновить только существующие записи и не создавать новые</label>')+preview+
+ '<div class="bar"><button class="primary">'+(lineImport?'Добавить в документ':'Выполнить импорт')+'</button>'+btn('import-back','Назад')+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
 }
 async function fileBase64(file){
  if(!file||file.size>700000)throw Error('Выберите XLSX или CSV размером не более 700 КБ.');
@@ -1470,7 +1475,15 @@ async function applyImport(form){
  const mapping={};
  for(const select of form.querySelectorAll('[data-column]'))if(select.value)mapping[select.value]=Number(select.dataset.column);
  const values=Object.fromEntries(new FormData(form));
- const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates,update_only:!!values.update_only});
+ const source=importSource;
+ if(source&&(draft!==source||!canImportLines(source)||source.items.length+importState.rows>500))
+  throw Error('Проверьте карточку. В документе может быть не более 500 строк.');
+ const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates||'reject',update_only:!!values.update_only});
+ if(source){
+  if(draft!==source||!importBox.open)return;
+  source.items.push(...result.items);
+  importBox.close();render();notice('Позиции добавлены. Сохраните документ.');return;
+ }
  await refresh();importBox.close();render();notice('Импорт завершён: создано '+result.created+', обновлено '+result.updated+', пропущено '+result.skipped);
 }
 let layoutKind='order',layoutOrigin=null,journalOrigin=null;
