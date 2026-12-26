@@ -520,11 +520,14 @@ def main():
       if path in ('/api/label-options','/api/label-print'):
        c.execute('begin')
        return self.result((label_print.options if path.endswith('options') else label_print.prepare)(app,c,p))
-      if path in ('/api/packet-pdf','/api/packet-print'):
+      if path in ('/api/packet-pdf','/api/packet-print','/api/packet-xlsx'):
        c.execute('begin')
        books=print_packet.prepare(app,c,p)
        c.rollback()  # release the read transaction before starting LibreOffice
        if path=='/api/packet-print':return self.result(print_packet.print_data(books))
+       if path=='/api/packet-xlsx':
+        return self.send(print_packet.xlsx_archive(books),'application/zip',
+                         extra={'Content-Disposition':f'attachment; filename="eska-set-{parse_id(p["source"])}.zip"'})
        return self.send(print_packet.pdf(app,books),'application/pdf',
                         extra={'Content-Disposition':f'attachment; filename="eska-set-{parse_id(p["source"])}.pdf"'})
       if path in ('/api/journal-xlsx','/api/journal-print'):

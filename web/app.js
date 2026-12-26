@@ -924,6 +924,7 @@ async function openPacket(){
   '<div class="packet-scroll"></div><div class="packet-missing" hidden><strong>Некоторые формы недоступны</strong><ul></ul><label><input id="packet-ack" type="checkbox"> Печатать только доступные формы</label></div><footer><output aria-live="polite"></output><div class="bar">'+
   '<button type="submit" class="primary" value="'+(data.pdf?'pdf':'print')+'">Распечатать</button>'+
   (data.pdf?'<button type="submit" value="print">Печать в браузере</button>':'')+
+  '<button type="submit" value="xlsx">Скачать Excel (ZIP)</button>'+
   '<button type="button">Отмена</button></div><small>'+(data.pdf?'«Распечатать» скачает общий PDF.':'Сохранить комплект в PDF можно в диалоге печати браузера.')+
   ' В браузере оформление своих макетов может отличаться.</small><div role="alert"></div></footer></form>';
  const list=packetBox.querySelector('.packet-scroll');
@@ -957,16 +958,16 @@ packetBox.addEventListener('submit',async e=>{
  const status=packetBox.querySelector('[role=alert]');
  request.controller=new AbortController();
  try{
-  status.textContent=mode==='pdf'?'Формируем PDF…':'Готовим страницы…';
+  status.textContent=mode==='pdf'?'Формируем PDF…':mode==='xlsx'?'Собираем файлы Excel…':'Готовим страницы…';
   for(const control of packetBox.querySelectorAll('button[type=submit],input,select'))control.disabled=true;
   const response=await fetch('/api/packet-'+mode,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(body),signal:request.controller.signal});
   if(!response.ok)throw Error((await response.json()).error||'Комплект не сформирован.');
-  if(mode==='pdf'){
+  if(mode==='pdf'||mode==='xlsx'){
    const file=await response.blob();
    if(request!==packetRequest||!packetBox.open)return;
    const a=document.createElement('a');
-   a.href=URL.createObjectURL(file);a.download='Комплект-'+pad(draft.num)+'.pdf';
+   a.href=URL.createObjectURL(file);a.download='Комплект-'+pad(draft.num)+(mode==='pdf'?'.pdf':'.zip');
    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
    packetBox.close();
   }else{

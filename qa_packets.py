@@ -10,6 +10,7 @@ import sys
 import tempfile
 from urllib.error import HTTPError
 from urllib.request import Request,urlopen
+from zipfile import ZipFile
 
 from openpyxl import load_workbook
 from playwright.sync_api import sync_playwright,expect
@@ -123,10 +124,22 @@ def run(folder):
         cells=forms[2]['grid']['pages'][0][32][1]
         assert [7,3,'3,125',1] in cells and [6,4,'270,00',1] in cells,cells
         assert 'Возврат от покупателя' in str(forms[4]['grid']['rows'])
+        data=api('packet-xlsx',request(c,a,b))
+        with ZipFile(io.BytesIO(data)) as archive:
+            assert archive.namelist()==[f'01-layout-{layout}-01.xlsx','02-order-01.xlsx','02-order-02.xlsx','03-invoice-01.xlsx']
+            first,second,third,last=[archive.read(name) for name in archive.namelist()]
+            assert second==third
+            assert list(book(first).active.values)==list(filled.values)
+            assert book(first).active.print_title_rows=='$29:$32'
+            assert list(book(second).active.values)==list(book(api(route(order,'order-xlsx'))).active.values)
+            assert list(book(last).active.values)==list(book(api(route(invoice,'invoice-xlsx'))).active.values)
+        bad('packet-xlsx',request(dict(c,id=unrelated['id'])))
+        bad('packet-xlsx',request(dict(a,copies=51)))
         wide=api('packet-print',request(choice(ship,'upd'),choice(ship,'landscape')))
         assert all(item['grid']['landscape'] for item in wide)
         api('layouts',dict(id=layout,rev=1))
         bad('packet-print',request(c))
+        bad('packet-xlsx',request(c))
         api('layouts',dict(id=layout,rev=2))
         bad('packet-print',request(c))
         print('PASS: four entry points, link boundaries, duplicates, versions, limits, contracts, returns.')
@@ -148,6 +161,7 @@ def run(folder):
             expect(box.get_by_role('checkbox',checked=True)).to_have_count(1)
             box.get_by_role('checkbox',name='Заказ покупателя',exact=True).uncheck()
             expect(box.get_by_role('button',name='Распечатать',exact=True)).to_be_disabled()
+            expect(box.get_by_role('button',name='Скачать Excel (ZIP)',exact=True)).to_be_disabled()
             click('Отмена')
             expect(box).not_to_be_visible()
             if p.locator('details[open] summary').filter(has_text='Печать').count():
@@ -171,6 +185,15 @@ def run(folder):
                 assert len(printed)==4 and 'ЗАКАЗ' in printed[0] and 'ЗАКАЗ' in printed[1] and 'НАКЛАДНАЯ ДЕМО' in printed[3],list(map(len,printed))
             assert not errors,errors
             print('PASS: mobile dialog, cancel, counts, custom form, browser PDF and page order.')
+            if p.locator('details[open] summary').filter(has_text='Печать').count():click('Комплект…')
+            else:menu()
+            box.get_by_role('checkbox',name='Моя накладная',exact=True).check()
+            with p.expect_download() as downloaded:click('Скачать Excel (ZIP)')
+            assert downloaded.value.suggested_filename=='Комплект-00001.zip'
+            with ZipFile(downloaded.value.path()) as archive:
+                assert archive.namelist()==['01-order-01.xlsx',f'02-layout-{layout}-01.xlsx']
+            expect(box).not_to_be_visible()
+            print('PASS: ordered XLSX archive, standalone export equivalence, copies, stale validation and mobile download.')
             if state['pdf']:
                 if p.locator('details[open] summary').filter(has_text='Печать').count():click('Комплект…')
                 else:menu()

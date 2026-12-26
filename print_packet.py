@@ -1,10 +1,12 @@
 """Local printing of a selection of forms belonging to a single sale."""
 import importlib.util
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 import acceptance_print, invoice_art, transport_print
 import templates
@@ -101,6 +103,16 @@ def prepare(s,c,p):
 def print_data(books):
     return [dict(form=key,copies=count,grid=workflow.print_grid(raw,custom=key.startswith('layout-') or key in acceptance_print.FORMS or key in (invoice_art.FORM,transport_print.FORM),images=key==invoice_art.FORM))
             for key,count,raw in books]
+
+def xlsx_archive(books):
+    """Keep the original workbook bytes and the same form/copy order as PDF."""
+    buffer=BytesIO()
+    with ZipFile(buffer,'w') as archive:
+        for index,(key,count,data) in enumerate(books,1):
+            for copy in range(1,count+1):
+                archive.writestr(f'{index:02d}-{key}-{copy:02d}.xlsx',data)
+    return buffer.getvalue()
+
 
 def pdf(s,books):
     office,merge,python_pdf=tools()
