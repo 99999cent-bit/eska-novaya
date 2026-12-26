@@ -437,7 +437,8 @@ function canPriceLines(d){
  if(d.kind==='shipment'&&d.parent)return false;
  return !d.id||!db.docs.some(x=>x.parent===d.id)&&!db.deals?.some(x=>x.source===d.id);
 }
-const canImportLines=d=>!d?.parent&&canPriceLines(d);
+const linkedShipmentImport=d=>d?.kind==='shipment'&&d.parent&&!d.id&&d.status!=='cancel';
+const canImportLines=d=>(!d?.parent&&canPriceLines(d))||linkedShipmentImport(d);
 function canSaveCatalogPrices(d){
  return d?.id&&['order','invoice','shipment'].includes(d.kind)&&d.status!=='cancel'&&d.items.some(x=>x.product);
 }
@@ -1448,6 +1449,7 @@ const importFieldOptions=(fields,selected)=>'<option value="">Не загруж�
 function importPreview(data,name){
  importState={...data,name};
  const lineImport=data.kind==='document-lines';
+ const linkedShipment=lineImport&&linkedShipmentImport(importSource);
  const matchNames={auto:'Автоматически',code:'По коду',name:'По наименованию',external_code:'По внешнему коду',barcode:'По штрихкоду',sku:'По артикулу',inn:'По ИНН',
   client_code:'По коду контрагента',client_name:'По имени контрагента'};
  const mappings=data.headers.map((header,index)=>{
@@ -1457,11 +1459,12 @@ function importPreview(data,name){
  const preview='<div class="scroll"><table class="journal"><thead><tr>'+data.headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+data.sample.map(row=>'<tr>'+data.headers.map((_,i)=>'<td>'+esc(row[i]||'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  importBox.innerHTML='<form id="import-apply"><h2>Предпросмотр импорта</h2><p>Строк данных: <b>'+data.rows+'</b>. Сопоставьте колонки и выберите способ поиска существующих записей.</p>'+
  (data.kind==='addresses'?'<p>Адрес обновляется по названию у найденного контрагента. Адреса, отсутствующие в файле, сохраняются.</p>':'')+
- (lineImport?'<p>Строки добавляются в черновик в порядке файла. Повторяющиеся позиции сохраняются отдельными строками.</p>':'')+
+ (linkedShipment?'<p>Файл заменит позиции черновика отгрузки. Пустые цена, скидка и НДС берутся из основания. Проверьте количества перед сохранением.</p>':
+  lineImport?'<p>Строки добавляются в черновик в порядке файла. Повторяющиеся позиции сохраняются отдельными строками.</p>':'')+
  '<div class="import-map">'+mappings+'</div><div class="pair"><label>Искать существующие записи<select name="match">'+data.match.map(x=>'<option value="'+x+'">'+esc(matchNames[x]||x)+'</option>').join('')+'</select></label>'+
  (lineImport?'':'<label>Повторы в загружаемом файле<select name="duplicates"><option value="reject">Остановить импорт</option><option value="first">Оставить первую строку</option><option value="last">Оставить последнюю строку</option></select></label>')+'</div>'+
  (lineImport?'':'<label><input type="checkbox" name="update_only"> Обновить только существующие записи и не создавать новые</label>')+preview+
- '<div class="bar"><button class="primary">'+(lineImport?'Добавить в документ':'Выполнить импорт')+'</button>'+btn('import-back','Назад')+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
+ '<div class="bar"><button class="primary">'+(linkedShipment?'Заменить позиции черновика':lineImport?'Добавить в документ':'Выполнить импорт')+'</button>'+btn('import-back','Назад')+btn('import-close','Отмена')+'</div><div role="alert"></div></form>';
 }
 async function fileBase64(file){
  if(!file||file.size>700000)throw Error('Выберите XLSX или CSV размером не более 700 КБ.');
@@ -1479,13 +1482,15 @@ async function applyImport(form){
  for(const select of form.querySelectorAll('[data-column]'))if(select.value)mapping[select.value]=Number(select.dataset.column);
  const values=Object.fromEntries(new FormData(form));
  const source=importSource;
- if(source&&(draft!==source||!canImportLines(source)||source.items.length+importState.rows>500))
+ const linkedShipment=linkedShipmentImport(source);
+ if(source&&(draft!==source||!canImportLines(source)||(!linkedShipment&&source.items.length+importState.rows>500)))
   throw Error('Проверьте карточку. В документе может быть не более 500 строк.');
- const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates||'reject',update_only:!!values.update_only});
+ const result=await api('/api/import-apply',{token:importState.token,name:importState.name,mapping,match:values.match,duplicates:values.duplicates||'reject',update_only:!!values.update_only,
+  ...(linkedShipment?{shipment_basis:source.parent}:{})});
  if(source){
   if(draft!==source||!importBox.open)return;
-  source.items.push(...result.items);
-  importBox.close();render();notice('Позиции добавлены. Сохраните документ.');return;
+  source.items=linkedShipment?result.items:[...source.items,...result.items];
+  importBox.close();render();notice(linkedShipment?'Позиции заменены. Сохраните документ.':'Позиции добавлены. Сохраните документ.');return;
  }
  await refresh();importBox.close();render();notice('Импорт завершён: создано '+result.created+', обновлено '+result.updated+', пропущено '+result.skipped);
 }

@@ -266,7 +266,7 @@ def finish(c,s,p,kind,token,created,updated,skipped):
     return {'created':created,'updated':updated,'skipped':skipped,'errors':0}
 
 
-def prepare_document_lines(s,c,rows,clean,match):
+def prepare_document_lines(s,c,rows,clean,match,basis=None):
     fields=MATCH['document-lines'][1:] if match=='auto' else (match,)
     if 'qty' not in clean or not set(clean).intersection(fields):
         raise s.Bad('Сопоставьте количество и поле поиска товара.')
@@ -288,6 +288,10 @@ def prepare_document_lines(s,c,rows,clean,match):
         return format(number,'f')
 
     result=[]
+    by_product={}
+    if basis:
+        for line in basis['items']:
+            by_product.setdefault(line['product'],set()).add(s.commercial_terms(line))
     for number,row in enumerate(rows,2):
         data={key:row[index] for key,index in clean.items()}
         key=next((key for key in fields if data.get(key)),None)
@@ -302,9 +306,23 @@ def prepare_document_lines(s,c,rows,clean,match):
             rate=data.get('vat_rate','').removesuffix('%').strip().casefold()
             rate='without' if rate=='без ндс' else rate
             if rate and rate not in RATES:raise s.Bad('Неизвестная ставка НДС.')
+            if basis:
+                options=[(p,d,v) for p,d,v in by_product.get(product['id'],set())
+                         if (not data.get('price') or Decimal(price)*100==p)
+                         and (not data.get('discount') or Decimal(discount)*100==d)
+                         and (not rate or rate==v)]
+                if len(options)!=1:
+                    raise s.Bad('Укажите цену, скидку и НДС из одной строки основания. Товар должен быть в основании.')
+                p,d,rate=options[0]
+                price,discount=(format(Decimal(n)/100,'f') for n in (p,d))
         except s.Bad as ex:
             raise s.Bad(f'Строка {number}. {ex}') from ex
         result.append(dict(product=product['id'],qty=amount,price=price,discount=discount,vat_rate=rate))
+    if basis:
+        normalized=[dict(row,qty=s.positive(row['qty'],1000),price=s.positive(row['price'],100),
+                         discount=s.positive(row['discount'],100)) for row in result]
+        s.shipment_quantity_limits(c,basis,normalized)
+        s.check_terms_quantity(c,basis,'shipment',normalized)
     return result
 
 
@@ -321,7 +339,12 @@ def apply(s,c,p):
         clean[field]=int(index)
     if len(set(clean.values()))!=len(clean):raise s.Bad('Одна колонка файла не может заполнять несколько полей.')
     if kind=='document-lines':
-        prepared=prepare_document_lines(s,c,rows,clean,match)
+        basis=None
+        if 'shipment_basis' in p:
+            basis=s.get(c,s.parse_id(p['shipment_basis']))
+            if basis['kind'] not in ('order','invoice') or not basis['posted'] or basis['status']=='cancel':
+                raise s.Bad('Выберите действующий проведённый заказ или счёт.')
+        prepared=prepare_document_lines(s,c,rows,clean,match,basis)
         c.execute('delete from import_batches where token=?',(token,))
         return {'items':prepared}
     if 'name' not in clean:raise s.Bad('Сопоставьте колонку «Наименование».')

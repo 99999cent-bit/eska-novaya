@@ -218,7 +218,55 @@ def check_document_lines(folder,api,upload,page,client):
     expect(page.locator('#toast')).to_contain_text('Документ сохранён')
     shipment=next(d for d in api('data')['docs'] if d['kind']=='shipment')
     assert shipment['items'][0]['qty']==2500 and not shipment['posted']
+    check_linked_import(folder,api,upload,page,order)
     print('PASS: document-line XLSX and CSV, strict validation, catalog price, duplicate lines, draft-only import and saved VAT.')
+
+
+def check_linked_import(folder,api,upload,page,order):
+    source=folder/'linked.csv'
+    product=order['items'][0]['product']
+    line=dict(product=product,qty='0.5',price='399.5',discount='5',vat_rate='20')
+    common=dict(client=order['client'],organization=order['organization'],warehouse=order['warehouse'],posted=True)
+    api('docs',dict(common,kind='receipt',items=[dict(product=product,qty='5',price='10')]))
+    api('docs',dict(common,kind='shipment',parent=order['id'],items=[line],vat_mode='included'))
+    invoice=api('docs',dict(common,kind='invoice',parent=order['id'],items=[line],vat_mode='included'))
+    header='Артикул;Количество;Цена;Скидка, %;НДС\n'
+    before=api('data')['docs']
+    for basis,row,message in (
+        (order,'K-1;1;;;;','одной строки основания'),
+        (order,'K-1;0.8;399.5;;;','по цене, скидке и ставке НДС'),
+        (order,'A-1;1;;;;','Товар должен быть в основании'),
+        (invoice,'K-1;0.6;;;;','остаток по счёту'),
+    ):
+        source.write_text(header+row+'\n',encoding='utf-8')
+        preview=upload(source,'document-lines')
+        try:
+            api('import-apply',dict(token=preview['token'],mapping=preview['mapping'],match='auto',
+                                   duplicates='reject',shipment_basis=basis['id']))
+        except HTTPError as ex:
+            assert ex.code==400 and message in json.load(ex)['error']
+        else:
+            raise AssertionError('Invalid linked shipment composition accepted')
+    assert api('data')['docs']==before
+    source.write_text(header+'K-1;0.75;399.5;;;\n',encoding='utf-8')
+    def click(name):page.get_by_role('button',name=name,exact=True).click()
+    page.reload()
+    click('00001')
+    page.locator('summary').filter(has_text='Создать документ').click()
+    click('Отгрузка');click('Импорт позиций')
+    page.locator('#import-upload input[type=file]').set_input_files(source)
+    click('Продолжить');click('Заменить позиции черновика')
+    expect(page.locator('table.lines [data-line]')).to_have_count(1)
+    expect(page.get_by_label('Количество 1',exact=True)).to_have_value('0.75')
+    expect(page.get_by_label('Скидка 1',exact=True)).to_have_value('5')
+    assert api('data')['docs']==before
+    click('Сохранить')
+    expect(page.locator('#toast')).to_contain_text('Документ сохранён')
+    saved=next(d for d in api('data')['docs'] if d['kind']=='shipment' and d['id'] not in {x['id'] for x in before})
+    assert saved['posted'] and saved['parent']==order['id']
+    assert saved['items'][0]['qty']==750 and saved['items'][0]['vat_rate']=='20'
+    expect(page.get_by_role('button',name='Импорт позиций',exact=True)).to_have_count(0)
+    print('PASS: linked shipment replacement, agreement terms, subtotal and invoice caps, unchanged draft source and posted save.')
 
 
 if __name__=='__main__':

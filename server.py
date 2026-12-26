@@ -104,6 +104,32 @@ def quantities(items):
  q={}
  for a in items:q[a['product']]=q.get(a['product'],0)+a['qty']
  return q
+def shipment_quantity_limits(c,basis,items,old=None):
+ requested=quantities(items)
+ chain=ancestors(c,basis)
+ others=[d for d in descendants(c,chain['id']) if d['kind']=='shipment' and d['id']!=(old or {}).get('id')
+         and d['posted'] and d['status']!='cancel']
+ checks=[(chain,others,'Количество превышает доступное по основанию.')]
+ if basis['kind']=='invoice':
+  checks.append((basis,[d for d in others if d['parent']==basis['id']],'Количество превышает остаток по счёту.'))
+ for ref,shipments,message in checks:
+  cap=quantities(ref['items'])
+  used=quantities([x for d in shipments for x in d['items']])
+  if any(n+used.get(pid,0)>cap.get(pid,0) for pid,n in requested.items()):raise Bad(message)
+def commercial_terms(line):
+ return line['price'],line['discount'],line.get('vat_rate','')
+def check_terms_quantity(c,basis,kind,lines,old=None):
+ def terms_qty(items):
+  counts={}
+  for x in items:
+   key=(x['product'],*commercial_terms(x))
+   counts[key]=counts.get(key,0)+x['qty']
+  return counts
+ cap=terms_qty(basis['items'])
+ used=terms_qty([item for d in descendants(c,basis['id']) if d['kind']==kind and d['id']!=(old or {}).get('id')
+                 and d['posted'] and d['status']!='cancel' for item in d['items']])
+ if any(n+used.get(key,0)>cap.get(key,0) for key,n in terms_qty(lines).items()):
+  raise Bad('Количество по цене, скидке и ставке НДС превышает остаток по основанию.')
 def stock_items(items):
  return [x for x in items if x.get('item_type','product')=='product']
 def document_items(d,items):
@@ -254,30 +280,15 @@ def make(c,p):
      raise Bad('Масса нетто превышает массу брутто.')
 
   if tax_locked and (kind in ('return','supplier_return') or mode in ('added','included')) and posted and status!='cancel':
-   def terms_qty(items):
-    counts={}
-    for x in items:
-     key=(x['product'],x['price'],x['discount'],x.get('vat_rate',''))
-     counts[key]=counts.get(key,0)+x['qty']
-    return counts
-   cap=terms_qty(basis['items']); used={}
-   for x in descendants(c,basis['id']):
-    if x['kind']==kind and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
-     for key,n in terms_qty(x['items']).items():used[key]=used.get(key,0)+n
-   if any(n+used.get(key,0)>cap.get(key,0) for key,n in terms_qty(lines).items()):
-    raise Bad('Количество по цене, скидке и ставке НДС превышает остаток по основанию.')
-  if basis and kind in {'shipment','return'} and posted and status!='cancel':
-   chain=ancestors(c,basis) if kind=='shipment' else basis; limit=quantities(chain['items']); already={}
+   check_terms_quantity(c,basis,kind,lines,old)
+  if basis and kind=='shipment' and posted and status!='cancel':
+   shipment_quantity_limits(c,basis,lines,old)
+  if basis and kind=='return' and posted and status!='cancel':
+   chain=basis; limit=quantities(chain['items']); already={}
    for x in descendants(c,chain['id']):
     if x['kind']==kind and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
      for pid,at in quantities(x['items']).items():already[pid]=already.get(pid,0)+at
    if any(q+already.get(pid,0)>limit.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает доступное по основанию.')
-   if kind=='shipment' and basis['kind']=='invoice':
-    cap=quantities(basis['items']); already_invoice={}
-    for x in descendants(c,basis['id']):
-     if x['kind']=='shipment' and x['id']!=(old or {}).get('id') and x['posted'] and x['status']!='cancel':
-      for pid,q in quantities(x['items']).items():already_invoice[pid]=already_invoice.get(pid,0)+q
-    if any(q+already_invoice.get(pid,0)>cap.get(pid,0) for pid,q in quantities(lines).items()):raise Bad('Количество превышает остаток по счёту.')
   if kind in ('accept','supplier_return') and basis and posted and status!='cancel':
    for ref in {basis['id'],ancestors(c,basis)['id']} if kind=='accept' else {basis['id']}:
     cap=quantities(get(c,ref)['items'])
