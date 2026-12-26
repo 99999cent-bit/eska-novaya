@@ -453,7 +453,8 @@ def supplemental_export(c,d,form):
   raise Bad('Эта форма доступна только из действующей проведённой отгрузки.')
  if form not in acceptance_print.FORMS:raise Bad('Неизвестная печатная форма.')
  if not acceptance_print.selected(d,form):raise Bad('В документе нет подходящих позиций для этой формы.')
- return acceptance_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,form)
+ art=invoice_art.load_selected(app,c,d,acceptance_print.ART_KINDS) if form==acceptance_print.ART_FORM else None
+ return acceptance_print.workbook(d,with_contract(c,d,d.get('shipment_snapshot') or shipment_snapshot(c,d)),workbook,form,artwork=art)
 def transport_export(c,d):
  if d['kind']!='shipment' or not d['posted'] or d['status']=='cancel':
   raise Bad('Проект данных перевозки доступен из действующей проведённой отгрузки.')
@@ -601,7 +602,7 @@ def main():
       elif path.startswith('/api/layout-example/'):
        kind=path[len('/api/layout-example/'):]
        if kind in journal_print.SCHEMAS:raw=journal_print.basis(workbook,kind)
-       elif kind in acceptance_print.EDITABLE:raw=acceptance_print.layout_basis(workbook,kind)
+       elif kind in acceptance_print.FORMS:raw=acceptance_print.layout_basis(workbook,kind)
        elif kind==transport_print.FORM:raw=transport_print.layout_basis(workbook)
        elif kind in TITLES or kind in ('picking','torg12'):raw=templates.example(workbook,kind)
        else:raise Bad('Неизвестный вид документа.')

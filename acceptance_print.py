@@ -2,12 +2,15 @@
 from decimal import Decimal
 import math
 
+import invoice_art
 from invoice_print import describe
 from order_print import amount_in_words, sheet_builder, styled_workbook
 from vat import printable_line, printable_totals
 
-FORMS={'acceptance':'Акт приёма-передачи','service-act':'Акт оказанных услуг','goods-receipt':'Товарный чек'}
-EDITABLE={'acceptance','goods-receipt'}
+ART_FORM='service-act-art'
+ART_KINDS=('director','stamp')
+FORMS={'acceptance':'Акт приёма-передачи','service-act':'Акт оказанных услуг',
+       'goods-receipt':'Товарный чек',ART_FORM:'Акт оказанных услуг с факсимиле'}
 ROUTES={**{'print-'+key:(key,True) for key in FORMS},
         **{key+'-xlsx':(key,False) for key in FORMS}}
 WIDTHS=(5,18,14,14,8,11,13,11,11,15)
@@ -22,17 +25,54 @@ def table_line(row,height,values):
     row(height,[(col,value,style,end) for col,value,style,end in zip(
         ('A','B','E','F','G','H','I','J'),values,(4,5,4,7,6,7,4,6),(None,'D',None,None,None,None,None,None))])
 
+def service_form(form):
+    return form in ('service-act',ART_FORM)
+
 def selected(d,form):
-    if form=='service-act':return [x for x in d['items'] if x.get('item_type')=='service']
+    if service_form(form):return [x for x in d['items'] if x.get('item_type')=='service']
     if form=='goods-receipt':return [x for x in d['items'] if x.get('item_type','product')=='product']
     return list(d['items'])
 
+def available(d,form):
+    if form==ART_FORM and not all(d.get('invoice_art',{}).get(kind) for kind in ART_KINDS):
+        return False
+    return bool(selected(d,form))
+
+def art_headings(row,director):
+    row(25,[('A','Руководитель исполнителя',1,'D'),('E','Печать исполнителя',1,'F'),
+            ('G','Подпись заказчика',1,'J')])
+    row(26,[('A',director,0,'D'),('G','____________________',0,'J')])
+
+def art_slots(row,director='',stamp=''):
+    row(94,[('A',director,0,'D'),('E',stamp,0,'F')])
+    row(24,[('A','Факсимильные изображения исполнителя. Не электронная подпись.',0,'J')])
+
 def layout_basis(base_workbook,form):
     """Editable tagged starting point, independently usable as a shipment layout."""
-    if form not in EDITABLE:raise ValueError('Для фильтруемого акта используйте готовую форму.')
     title=FORMS[form]
     rows,merges,row=sheet_builder()
     row(30,[('A',title.upper()+' № {{Номер}} от {{Дата}}',2,'J')])
+    if service_form(form):
+        for label,tag in [('Исполнитель','Поставщик'),('Заказчик','Покупатель'),('Основание','Основание'),
+                          ('Место оказания услуг','АдресДоставки')]:
+            row(35,[('A',label,1,'B'),('C','{{'+tag+'}}',0,'J')])
+        hdr=len(rows)+1
+        table_header(row)
+        table_line(row,34,('<jx:forEach items="${formatter.getServices(o)}" var="position">{{№}}',
+                          '{{Товар}}','{{Ед}}','{{Количество}}','{{Цена}}','{{Скидка}}',
+                          '{{Ставка}}','{{Сумма}}</jx:forEach>'))
+        row(25,[('A','Итого за услуги:',9,'I'),('J','{{ИтогоОтобранных}}',8,None)])
+        row(23,[('A','НДС по услугам, ₽:',9,'I'),('J','{{НДСОтобранных}}',8,None)])
+        row(25,[('A','Сумма прописью: {{ПрописьюОтобранных}}',1,'J')])
+        row(24,[('A','Замечания по оказанным услугам: ____________________________________',0,'J')])
+        if form==ART_FORM:
+            art_headings(row,'{{Руководитель}}')
+            art_slots(row,'{{Изображение.ПодписьРуководителя}}','{{Изображение.Печать}}')
+        else:
+            row(28,[('A','От исполнителя: {{Руководитель}}',0,'D'),('E','Заказчик __________________',0,'J')])
+            row(30,[('A','Подпись исполнителя __________________',0,'D'),('E','Подпись заказчика __________________',0,'J')])
+        row(26,[('A','Дата приёмки услуг: __________________',0,'J')])
+        return styled_workbook(rows,merges,WIDTHS,hdr,'Макет акта услуг',base_workbook,margins=MARGINS)
     for label,tag in [('Поставщик','Поставщик'),('Покупатель','Покупатель'),
                       ('Получатель','Грузополучатель'),('Основание','Основание'),('Доставка','АдресДоставки')]:
         row(35,[('A',label,1,'B'),('C','{{'+tag+'}}',0,'J')])
@@ -59,7 +99,7 @@ def layout_basis(base_workbook,form):
     return styled_workbook(rows,merges,WIDTHS,hdr,title,base_workbook,margins=MARGINS)
 
 
-def workbook(d, parties, base_workbook, form):
+def workbook(d, parties, base_workbook, form, artwork=None):
     title=FORMS[form]
     positions=selected(d,form)
     if not positions:raise ValueError('В документе нет подходящих позиций для этой формы.')
@@ -69,7 +109,9 @@ def workbook(d, parties, base_workbook, form):
     payer=parties['payer']
     recipient=parties['consignee']
     shipping=d.get('shipping',{})
-    service_act=form=='service-act'
+    service_act=service_form(form)
+    if form==ART_FORM and not all(kind in (artwork or {}) for kind in ART_KINDS):
+        raise ValueError('Укажите сохранённые подпись и печать исполнителя.')
     is_act=form=='acceptance' or service_act
     money=lambda cents:Decimal(cents)/100 if cents is not None else None
     def height(value,capacity,minimum=20):
@@ -106,11 +148,19 @@ def workbook(d, parties, base_workbook, form):
     words='Сумма прописью: '+amount_in_words(d['total'])
     row(height(words,92,25),[('A',words,1,'J')])
     row(20,[('A',f'Позиций: {len(d["items"])}. Цена указана до скидки; итог — с учётом скидки и режима НДС.',0,'J')])
+    images=[]
     if service_act:
         row(24,[('A','Замечания по оказанным услугам: ____________________________________',0,'J')])
-        field('От исполнителя',org.get('director'))
-        row(30,[('A','Подпись исполнителя __________________',0,'D'),
-                ('E','Подпись заказчика __________________',0,'J')])
+        if form==ART_FORM:
+            art_headings(row,org.get('director',''))
+            image_row=len(rows)+1
+            art_slots(row)
+            for kind,col,width in (('director',1,132),('stamp',5,85)):
+                images.append(invoice_art.placement(kind,artwork[kind],image_row,col,width,84))
+        else:
+            field('От исполнителя',org.get('director'))
+            row(30,[('A','Подпись исполнителя __________________',0,'D'),
+                    ('E','Подпись заказчика __________________',0,'J')])
         row(26,[('A','Дата приёмки услуг: __________________',0,'J')])
     elif is_act:
         row(24,[('A','Замечания при приёмке: __________________________________________',0,'J')])
@@ -123,4 +173,6 @@ def workbook(d, parties, base_workbook, form):
         row(28,[('A','Состав и стоимость отгруженных позиций. Не кассовый чек и не подтверждение оплаты.',1,'J')])
         field('Отпустил',shipping.get('released_by'))
         row(30,[('A','Подпись продавца __________________     Дата __________________',0,'J')])
-    return styled_workbook(rows,merges,WIDTHS,hdr,title,base_workbook,margins=MARGINS)
+    name='Акт услуг с факсимиле' if form==ART_FORM else title
+    raw=styled_workbook(rows,merges,WIDTHS,hdr,name,base_workbook,margins=MARGINS)
+    return invoice_art.embed(raw,images) if images else raw

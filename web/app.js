@@ -938,7 +938,7 @@ presetBox.addEventListener('submit',async e=>{
  finally{state.busy=false;unlock()}
 });
 async function printForm(d,type){
- const supplemental=['acceptance','service-act','goods-receipt','invoice-art','transport-draft'].includes(type);
+ const supplemental=['acceptance','service-act','service-act-art','goods-receipt','invoice-art','transport-draft'].includes(type);
  const id=d.id,rev=d.rev;
  const valid=()=>!supplemental||(draft?.id===id&&draft.rev===rev&&!dirty());
  const grid=await api('/api/docs/'+id+'/print-'+type+(supplemental?'?rev='+rev:''));
@@ -1115,8 +1115,10 @@ function doc(){
   ?'<a class="btn" href="/api/docs/'+d.id+'/movement-xlsx" download data-saved-export>'+(k==='shipment'?'Расходная накладная':'Возврат покупателя')+' · Excel</a>'+(k==='shipment'?btn('print-movement','Печатать расходную накладную'):''):'';
  const picking=db.layoutInfo&&canPrint&&goods&&k==='shipment'
   ?'<a class="btn" href="/api/docs/'+d.id+'/picking-xlsx" download data-saved-export>Сборочный лист · Excel</a>'+btn('print-picking','Печатать сборочный лист'):'';
+ const serviceForms=[['service-act','Акт оказанных услуг']];
+ if(d.invoice_art?.director&&d.invoice_art?.stamp)serviceForms.push(['service-act-art','Акт оказанных услуг с факсимиле']);
  const supplemental=db.layoutInfo&&canPrint&&k==='shipment'
-  ?[['acceptance','Акт приёма-передачи'],...(d.items.some(serviceLine)?[['service-act','Акт оказанных услуг']]:[]),
+  ?[['acceptance','Акт приёма-передачи'],...(d.items.some(serviceLine)?serviceForms:[]),
     ...(goods?[['goods-receipt','Товарный чек'],['transport-draft','Транспортная накладная · проект данных']]:[])].map(([key,title])=>
    '<a class="btn" href="/api/docs/'+d.id+'/'+key+'-xlsx?rev='+d.rev+'" download data-saved-export>'+title+' · Excel</a>'+btn('print-'+key,title+' · Печать')).join(''):'';
  const packet=db.layoutInfo&&canPrint&&d.status!=='cancel'&&['order','invoice','shipment','return'].includes(k)?btn('packet','Комплект…'):'';
@@ -1153,7 +1155,7 @@ function doc(){
 function documentArtStatus(d){
  if(!d.id||!db.invoiceArtwork)return '';
  const saved=Object.keys(d.invoice_art||{}).filter(k=>invoiceArtKinds[k]).map(k=>invoiceArtKinds[k]);
- return '<p class="info">Изображения для пользовательских макетов: '+(saved.length?esc(saved.join(', ')):'не сохранены')+
+ return '<p class="info">Изображения печатных форм: '+(saved.length?esc(saved.join(', ')):'не сохранены')+
   (d.status!=='cancel'&&d.organization===db.settings.organization?' '+btn('refresh-invoice-art','Обновить изображения документа'):'')+'</p>';
 }
 function invoiceReqStatus(d){
@@ -1316,7 +1318,7 @@ function layouts(){
  (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
  (hasPositions?'<a class="btn" href="/api/layout-example-filter/'+layoutKind+'/goods" download>Основа только для товаров</a><a class="btn" href="/api/layout-example-filter/'+layoutKind+'/services" download>Основа только для услуг</a>':'')+
  (info.tags?.[layoutKind]?.images?.length?'<a class="btn" href="/api/layout-example-art/'+layoutKind+'" download>Основа с изображениями</a>':'')+
- (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a><a class="btn" href="/api/layout-example/transport-draft" download>Основа проекта ТН</a>':'')+
+ (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/service-act" download>Основа акта услуг</a><a class="btn" href="/api/layout-example/service-act-art" download>Основа акта услуг с факсимиле</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a><a class="btn" href="/api/layout-example/transport-draft" download>Основа проекта ТН</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
  '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
  '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и встроенные рисунки из исходной книги не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
@@ -1696,11 +1698,11 @@ document.addEventListener('click',async e=>{
    if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте его заново.');
    await printGrid(grid,'layout-'+layout);
   }
-  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-service-act','print-goods-receipt','print-invoice-art','print-transport-draft'].includes(a)){
+  else if(['print','save-print','print-deal','print-spec','print-upd','print-movement','print-picking','print-acceptance','print-service-act','print-service-act-art','print-goods-receipt','print-invoice-art','print-transport-draft'].includes(a)){
    if(a==='save-print'){pending=true;await ensureSaved();render()}
    if(dirty()){notice('Сначала сохрани изменения.');return;}
    const d=draft;
-   const name=({'print-transport-draft':'transport-draft','print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-service-act':'service-act','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&hasGoods(d)&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?(hasGoods(d)?'waybill':'service-act'):''})[d.kind];
+   const name=({'print-transport-draft':'transport-draft','print-invoice-art':'invoice-art','print-acceptance':'acceptance','print-service-act':'service-act','print-service-act-art':'service-act-art','print-goods-receipt':'goods-receipt','print-picking':'picking','print-movement':'movement','print-deal':'contract','print-spec':'spec','print-upd':'upd'})[a]||({return:db.layoutInfo&&hasGoods(d)&&d.posted&&d.status!=='cancel'?'movement':'',order:'order',invoice:'invoice',shipment:d.posted&&d.status!=='cancel'?(hasGoods(d)?'waybill':'service-act'):''})[d.kind];
    if(name){pending=true;await printForm(a==='print-deal'?docsById(b.dataset.id):d,name);return}
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();

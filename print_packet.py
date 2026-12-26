@@ -52,7 +52,7 @@ def options(s,c,source):
         goods_forms={'waybill','movement','picking','landscape',transport_print.FORM}
         forms=[dict(form=key,title=label,version=version) for key,label in FORMS[kind]
                if (key not in goods_forms or goods)
-               and (key not in acceptance_print.FORMS or acceptance_print.selected(d,key))]
+               and (key not in acceptance_print.FORMS or acceptance_print.available(d,key))]
         if invoice_art.ready(d):forms.append(dict(form=invoice_art.FORM,title=invoice_art.TITLE,version=version))
         if d['id'] in deals:
             forms.append(dict(form='contract',title='Договор № '+deals[d['id']]['number'],version=version))

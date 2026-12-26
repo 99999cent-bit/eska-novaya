@@ -123,7 +123,7 @@ def run(folder):
             errs=[];p.on('pageerror',lambda e:errs.append(str(e)))
             p.goto(url);p.get_by_role('button',name='Заказы покупателей',exact=True).click()
             p.get_by_role('button',name=f"{old['num']:05}",exact=True).click()
-            expect(p.get_by_text('Изображения для пользовательских макетов:',exact=False)).to_be_visible()
+            expect(p.get_by_text('Изображения печатных форм:',exact=False)).to_be_visible()
             p.evaluate("window.print=()=>document.body.dataset.printed='yes'")
             p.locator('summary').filter(has_text='Печать').click()
             p.get_by_role('button',name='Учебный макет · Печать',exact=True).click()
