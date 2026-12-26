@@ -88,8 +88,68 @@ def check(url):
         saved=api(f"docs/{order['id']}")
         assert 'Другой учебный город' in saved['address']
         assert api(f"docs/{ship['id']}")['delivery_address']==parts
+        check_address_book(api,page,click,base,ship)
         browser.close()
     print('PASS: detailed and legacy addresses, validation, snapshots, XLSX formulas, address override, mobile editor and filters.')
+
+
+def check_address_book(api,page,click,base,shipment):
+    client=base['client']
+    other=api('clients',dict(name='Другой учебный покупатель',address='Другой адрес справочника'))['id']
+    click('CRM')
+    page.get_by_role('row').filter(has_text='Учебный покупатель').filter(
+        has_not_text='Другой учебный покупатель').get_by_role('button',name='Адреса',exact=True).click()
+    dialog=page.locator('#address-book')
+    rows=dialog.locator('[data-book-row]')
+    for i,name in enumerate(('Точка выдачи','Учебный склад')):
+        click('Добавить адрес')
+        row=rows.nth(i)
+        row.locator('[data-book-key=name]').fill(name)
+        row.locator('[data-book-key=part-city]').fill('Город '+str(i))
+        row.locator('[data-book-key=part-street]').fill('Учебная улица')
+        row.locator('[data-book-key=address_note]').fill('Комментарий '+str(i))
+    rows.first.locator('[name=default]').check()
+    dialog.get_by_role('button',name='Сохранить',exact=True).click()
+    expect(dialog).not_to_be_visible()
+    book=api('data')['deliveryBooks'][str(client)]
+    assert book['rev']==1 and [r['address'] for r in book['rows']]==[
+        'Город 0, Учебная улица','Город 1, Учебная улица']
+    default=api('docs',base)
+    assert default['address']=='Город 0, Учебная улица' and default['address_note']=='Комментарий 0'
+    assert api('docs',dict(base,client=other))['address']==''
+    assert api('docs',dict(base,address='Разовый адрес'))['address']=='Разовый адрес'
+    for payload in (dict(client=client,rev=0,rows=[]),
+                    dict(client=client,rev=1,rows=[dict(name='Тест',address='Учебный',default=True)]*2)):
+        try:
+            api('address-book',payload)
+        except HTTPError as ex:
+            assert ex.code==400
+        else:
+            raise AssertionError('Invalid or stale address replacement accepted')
+    assert api('data')['deliveryBooks'][str(client)]==book
+    click('Продажи')
+    click('+ Заказ покупателя')
+    page.get_by_label('Контрагент',exact=True).select_option(str(client))
+    city=page.locator('[data-delivery-address=city]')
+    expect(city).to_have_value('Город 0')
+    page.get_by_label('Адрес контрагента').select_option('1')
+    expect(city).to_have_value('Город 1')
+    expect(page.locator('[data-key=address_note]')).to_have_value('Комментарий 1')
+    page.get_by_label('Контрагент',exact=True).select_option(str(other))
+    expect(city).to_have_value('')
+    expect(page.locator('[data-key=address]')).to_have_value('Другой адрес справочника')
+    page.once('dialog',lambda msg:msg.accept())
+    click('CRM')
+    page.get_by_role('row').filter(has_text='Учебный покупатель').filter(
+        has_not_text='Другой учебный покупатель').get_by_role('button',name='Адреса',exact=True).click()
+    rows.first.get_by_role('button',name='Убрать из списка').click()
+    dialog.get_by_role('button',name='Сохранить',exact=True).click()
+    expect(dialog).not_to_be_visible()
+    updated=api('data')['deliveryBooks'][str(client)]
+    assert updated['rev']==2 and len(updated['rows'])==1 and not updated['rows'][0]['default']
+    assert api(f"docs/{default['id']}")['address']==default['address']
+    assert api(f"docs/{shipment['id']}")['address']==shipment['address']
+    print('PASS: multiple named addresses, default, client scope, stale rejection, browser add/select/remove and saved snapshots.')
 
 
 if __name__=='__main__':

@@ -27,7 +27,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA + packet_presets.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA + packet_presets.SCHEMA + delivery_address.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -313,7 +313,8 @@ def make(c,p):
  if kind in ('order','invoice','shipment','return'):
   body.update(project=txt(p,'project'),channel=txt(p,'channel'),address_note=txt(p,'address_note',450),external_code=txt(p,'external_code'))
  if kind in delivery_address.KINDS:
-  body.update(delivery_address.saved(app,p,old,basis))
+  default=delivery_address.default_address(c,client) if not old and not basis and not {'address','delivery_address','address_note'}&p.keys() else {}
+  body.update(delivery_address.saved(app,default|p,old,basis))
  if kind=='order':
   body.update({key:(old or {}).get(key,False) for key in workflow.ORDER_MARKS})
   body['order_snapshot']=(old.get('order_snapshot') if old and (org,client)==(old['organization'],old['client']) else None) or invoice_snapshot(c,dict(organization=org,client=client))
@@ -543,6 +544,7 @@ def main():
        elif path=='/api/layouts':r=templates.save(app,c,p)
        elif path=='/api/packet-presets':r=packet_presets.save(app,c,p)
        elif path=='/api/template-tags':r=template_tags.create(app,c,p)
+       elif path=='/api/address-book':r=delivery_address.save_book(app,c,p)
        elif path=='/api/deals':r=workflow.deal(app,c,p)
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
@@ -664,7 +666,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,transportFields=transport_print.FIELDS,deliveryAddressFields=delivery_address.FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,selectionFields=templates.SELECTION_FIELDS,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,transport=transport_print.TOKENS,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,transportFields=transport_print.FIELDS,deliveryAddressFields=delivery_address.FIELDS,deliveryBooks=delivery_address.books(c),layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,selectionFields=templates.SELECTION_FIELDS,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,transport=transport_print.TOKENS,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

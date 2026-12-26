@@ -404,6 +404,32 @@ function modal(title,id,body,submit='Сохранить'){
  dialog.innerHTML='<form id="'+id+'"><h2>'+esc(title)+'</h2>'+body+'<div class="bar"><button class="primary">'+esc(submit)+'</button>'+btn('dismiss','Отмена')+'</div><div role="alert"></div></form>';
  dialog.showModal();
 }
+const deliveryBook=client=>db.deliveryBooks?.[client]||{rev:0,rows:[]};
+function addressBookRow(row,index){
+ const entry=(key,title,max,value,required=false)=>label(esc(title),
+  '<input data-book-key="'+key+'" maxlength="'+max+'" value="'+esc(value)+'" '+(required?'required':'')+'>');
+ return '<fieldset data-book-row><legend>Адрес</legend><div class="fields">'+
+  entry('name','Название',100,row.name,true)+entry('address','Полный адрес',450,row.address_text)+
+  entry('address_note','Комментарий к доставке',450,row.address_note)+
+  db.deliveryAddressFields.map(([key,title,max])=>entry('part-'+key,title,max,row.delivery_address?.[key])).join('')+
+  '</div><div class="bar"><label><input type="radio" name="default" value="'+index+'" '+(row.default?'checked':'')+'> По умолчанию</label>'+
+  btn('address-book-remove','Убрать из списка')+'</div></fieldset>';
+}
+function openAddressBook(client){
+ const rec=db.clients.find(x=>x.id===client),book=deliveryBook(client);
+ if(!rec)return;
+ modal('Адреса доставки · '+rec.name,'address-book',
+  '<label><input type="radio" name="default" value="" '+(book.rows.some(x=>x.default)?'':'checked')+'> Без адреса по умолчанию</label>'+
+  '<div id="address-book-rows">'+book.rows.map(addressBookRow).join('')+'</div>'+btn('address-book-add','Добавить адрес'));
+ Object.assign(dialog.querySelector('form').dataset,{client,rev:book.rev,next:book.rows.length});
+}
+function addressBookPayload(form){
+ return {client:Number(form.dataset.client),rev:Number(form.dataset.rev),rows:[...form.querySelectorAll('[data-book-row]')].map(row=>{
+  const field=key=>row.querySelector('[data-book-key="'+key+'"]').value;
+  return {name:field('name'),address:field('address'),address_note:field('address_note'),default:row.querySelector('[name=default]').checked,
+   delivery_address:Object.fromEntries(db.deliveryAddressFields.map(([key])=>[key,field('part-'+key)]))};
+ })};
+}
 function canPriceLines(d){
  if(!d||!['order','invoice','shipment'].includes(d.kind)||d.status==='cancel')return false;
  if(d.kind==='shipment'&&d.parent)return false;
@@ -580,6 +606,8 @@ dialog.addEventListener('submit',async e=>{
   }else if(f==='catalog-prices'){
    const count=await applyCatalogPrices(e.target);
    dialog.close();render();notice('Обновлено цен: '+count);return;
+  }else if(f==='address-book'){
+   await api('/api/address-book',addressBookPayload(e.target));await refresh();
   }else if(f==='contract-form'){
    const source=Number(o.source),d=docsById(source),old=db.deals?.find(x=>x.source===source);
    await api('/api/deals',{...o,source,id:old?.id,rev:old?.rev,source_rev:d.rev});
@@ -601,9 +629,23 @@ function deliveryAddressFields(d){
  if(!structuredAddressKinds.includes(d.kind)||!db.deliveryAddressFields)return '';
  const address=d.delivery_address||{};
  return '<details class="formbox" id="delivery-address" '+(Object.values(address).some(Boolean)?'open':'')+
-  '><summary>Адрес доставки по полям</summary><p class="muted">Если строка «Адрес доставки» заполнена, она выводится как полный адрес. Очистите её, чтобы собрать адрес из полей ниже.</p><div class="fields">'+
+  '><summary>Адрес доставки по полям</summary>'+addressBookPicker(d)+'<p class="muted">Если строка «Адрес доставки» заполнена, она выводится как полный адрес. Очистите её, чтобы собрать адрес из полей ниже.</p><div class="fields">'+
   db.deliveryAddressFields.map(([key,title,limit])=>label(esc(title),
    '<input data-delivery-address="'+key+'" maxlength="'+limit+'" value="'+esc(address[key])+'">')).join('')+'</div></details>';
+}
+function addressBookPicker(d){
+ const rows=deliveryBook(d.client).rows;
+ return rows.length?label('Адрес контрагента','<select id="delivery-address-choice">'+
+  opt([['','Выберите адрес'],...rows.map((row,i)=>[i,row.name+' · '+row.address])],'')+'</select>'):'';
+}
+function copyAddress(d,row){
+ d.address=row.address_text??'';
+ d.address_note=row.address_note??'';
+ d.delivery_address={...row.delivery_address};
+}
+function matchesAddress(d,row){
+ return d.address===(row.address_text??'')&&d.address_note===(row.address_note??'')&&
+  db.deliveryAddressFields.every(([key])=>(d.delivery_address?.[key]||'')===(row.delivery_address?.[key]||''));
 }
 const picker={data:null,selected:new Map()};
 function closePicker(){
@@ -1317,7 +1359,7 @@ function directory(){
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
  return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+(isCat?btn('dir-add','+ Услуга','','data-item-type="service"'):'')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick)+'</div>'+show+
  '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?(db.layoutInfo?'<th><input type="checkbox" id="catalog-label-all" aria-label="Выбрать все товары" '+(list.length&&list.every(x=>catalogLabels.has(x.id))?'checked':'')+'></th>':'')+'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
- list.map(x=>'<tr><td>'+esc(x.name)+(isService(x)?' <small class="muted">Услуга</small>':'')+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+(isService(x)?'—':qty(x.on_hand))+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+'</td>')+'</tr>').join('')+'</tbody></table>'+
+ list.map(x=>'<tr><td>'+esc(x.name)+(isService(x)?' <small class="muted">Услуга</small>':'')+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+(isService(x)?'—':qty(x.on_hand))+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+(db.deliveryAddressFields?btn('address-book-open','Адреса','','data-id="'+x.id+'"'):'')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
 }
 
@@ -1676,6 +1718,11 @@ function onInput(e){
  const t=e.target, key=t.dataset.key, prop=t.dataset.p;
  if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
  if(t.matches('#custom-tag-form select[name=type]')){$('#tag-default').innerHTML=tagInput(t.value,'','name="default_value" aria-label="По умолчанию"');return;}
+ if(draft&&t.id==='delivery-address-choice'&&t.value!==''){
+  const row=deliveryBook(draft.client).rows[Number(t.value)];
+  if(row){copyAddress(draft,row);render();$('#delivery-address').open=true;$('#delivery-address-choice').focus();}
+  return;
+ }
  if(draft&&t.dataset.customTag){(draft.custom_values??={})[t.dataset.customTag]=t.value;return;}
  if(draft&&t.dataset.deliveryAddress){(draft.delivery_address??={})[t.dataset.deliveryAddress]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.transport){(draft.transport??={})[t.dataset.transport]=t.value;return;}
@@ -1683,11 +1730,21 @@ function onInput(e){
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
  if(!draft||(!key&&!prop))return;
  if(key){
+  const previousClient=draft.client;
   const previousClientAddress=key==='client'?db.clients.find(x=>x.id===Number(draft.client))?.address:'';
   draft[key]=t.type==='checkbox'?t.checked:t.value;
   if(key==='vat_mode'){render();$('[data-key=vat_mode]').focus();return;}
   if(key==='reserve'){render();$('[data-key=reserve]').focus();return;}
-  if(key==='client'&&!Object.values(draft.delivery_address||{}).some(x=>x.trim())&&(!draft.address||draft.address===previousClientAddress))
+  if(key==='client'&&structuredAddressKinds.includes(draft.kind)){
+   const canReplace=matchesAddress(draft,{address_text:draft.address?previousClientAddress:''})||
+    deliveryBook(previousClient).rows.some(row=>matchesAddress(draft,row));
+   if(canReplace){
+    const saved=deliveryBook(draft.client).rows.find(row=>row.default);
+    copyAddress(draft,saved||{address_text:db.clients.find(x=>x.id===Number(t.value))?.address});
+   }
+   render();$('[data-key=client]').focus();return;
+  }
+  if(key==='client'&&(!draft.address||draft.address===previousClientAddress))
    draft.address=db.clients.find(x=>x.id===Number(t.value))?.address||'';
   if(key==='client'&&$('input[data-key="address"]'))$('input[data-key="address"]').value=draft.address;
  }else{
@@ -1862,6 +1919,18 @@ document.addEventListener('click',async e=>{
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
   }
   else if(a==='dir-edit'){clientForm=db.clients.find(x=>x.id===Number(b.dataset.id))||false;render();}
+  else if(a==='address-book-open')openAddressBook(Number(b.dataset.id));
+  else if(a==='address-book-add'){
+   const form=b.form,rows=form.querySelector('#address-book-rows');
+   if(rows.childElementCount>=20){form.querySelector('[role=alert]').textContent='Можно сохранить до 20 адресов.';return;}
+   rows.insertAdjacentHTML('beforeend',addressBookRow({},Number(form.dataset.next++)));
+   rows.lastElementChild.querySelector('[data-book-key=name]').focus();
+  }
+  else if(a==='address-book-remove'){
+   const row=b.closest('[data-book-row]');
+   if(row.querySelector('[name=default]').checked)b.form.querySelector('[name=default][value=""]').checked=true;
+   row.remove();
+  }
   else if(a==='dir-add'||a==='dir-cancel'){if(section==='catalog')catalogForm=a==='dir-add'?(b.dataset.itemType||'product'):false;else clientForm=a==='dir-add';render();}
  }catch(ex){err=ex.message;render();}finally{pending=false;}
 });
