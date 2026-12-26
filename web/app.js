@@ -575,6 +575,61 @@ function balancePage(){
 function simpleTable(head,rows){
  return '<div class="scroll"><table class="journal"><thead><tr>'+head.map(t=>'<th>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 }
+let packingCheck;
+function countedAmount(value){
+ const text=value.trim().replace(',','.');
+ if(!/^\d{1,11}(\.\d{1,3})?$/.test(text))return null;
+ const [whole,fraction='']=text.split('.');
+ return Number(whole)*1000+Number(fraction.padEnd(3,'0'));
+}
+async function openPacking(){
+ if(dirty())throw Error('Сначала сохраните отгрузку.');
+ const source=draft;
+ const data=await api('/api/docs/'+source.id+'/packing-check');
+ if(data.rev!==source.rev||draft!==source||dirty())throw Error('Отгрузка изменилась. Откройте её заново.');
+ packingCheck=data;
+ const rows=data.rows.map(row=>[
+  esc(row.name)+'<small class="muted"> '+esc(row.sku||'')+' · '+esc(row.unit)+'</small>',
+  esc(row.barcodes.join(', ')||'—'),qty(row.expected),
+  '<input data-counted="'+row.product+'" inputmode="decimal" aria-label="Факт · '+esc(row.name)+'" maxlength="15" value="0">',
+  '<span data-packing-diff="'+row.product+'"></span>'
+ ]);
+ modal('Проверить комплектацию','packing-check',
+  (data.checked_at?'<p>Эта версия уже проверена.</p>':'')+
+  '<p>Сканирование прибавляет одну единицу. Дробное количество можно указать вручную.</p>'+
+  '<div class="bar">'+label('Штрихкод','<input id="packing-barcode" maxlength="100" autocomplete="off">')+
+  btn('packing-scan','Учесть штрихкод')+'</div><p id="packing-status" role="status"></p>'+
+  simpleTable(['Товар','Штрихкод','По документу','Факт','Разница'],rows),'Сохранить проверку');
+ updatePacking();$('#packing-barcode').focus();
+}
+function updatePacking(){
+ const form=$('#packing-check'),counts={};
+ for(const row of packingCheck.rows){
+  const actual=countedAmount(form.querySelector('[data-counted="'+row.product+'"]').value);
+  counts[row.product]=actual;
+  const difference=actual===null?null:actual-row.expected;
+  form.querySelector('[data-packing-diff="'+row.product+'"]').textContent=difference===null?'Проверьте число':
+   difference===0?'Совпадает':(difference>0?'+':'')+qty(difference);
+ }
+ form.querySelector('button.primary').disabled=packingCheck.rows.some(row=>counts[row.product]!==row.expected);
+ return counts;
+}
+function scanPacking(){
+ const code=$('#packing-barcode'),found=packingCheck.rows.filter(row=>row.barcodes.includes(code.value.trim()));
+ const status=$('#packing-status');
+ if(found.length!==1){
+  status.textContent=found.length?'Один штрихкод у нескольких товаров. Введите количество вручную.':'Штрихкод не найден в отгрузке.';
+  code.select();return;
+ }
+ const row=found[0],input=$('[data-counted="'+row.product+'"]'),actual=countedAmount(input.value);
+ if(actual===null||actual>=99999999999*1000){status.textContent='Исправьте фактическое количество.';return;}
+ input.value=String((actual+1000)/1000);
+ status.textContent='Учтено: '+row.name;code.value='';code.focus();updatePacking();
+}
+dialog.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&e.target.id==='packing-barcode'){e.preventDefault();if(!pending)scanPacking();}
+});
+dialog.addEventListener('input',e=>{if(e.target.matches('[data-counted]'))updatePacking();});
 const isService=x=>x?.item_type==='service';
 const serviceLine=x=>isService(x)||isService(db.catalog.find(p=>p.id===Number(x.product)));
 const hasGoods=d=>d.items.some(x=>x.product&&!serviceLine(x));
@@ -603,6 +658,12 @@ dialog.addEventListener('submit',async e=>{
   const f=e.target.id,o=Object.fromEntries(new FormData(e.target));
   if(f==='line-prices'){
    applyLinePrices(e.target);dialog.close();render();notice('Позиции изменены. Сохраните документ.');return;
+  }else if(f==='packing-check'){
+   const {id,rev}=packingCheck;
+   if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Отгрузка изменилась. Откройте проверку заново.');
+   const saved=await api('/api/packing-check',{id,rev,counts:updatePacking()});
+   draft=fromSaved(saved);snapshot=JSON.stringify(draft);
+   dialog.close();render();notice('Комплектация проверена');return;
   }else if(f==='catalog-prices'){
    const count=await applyCatalogPrices(e.target);
    dialog.close();render();notice('Обновлено цен: '+count);return;
@@ -1327,6 +1388,8 @@ function doc(){
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+deliveryAddressFields(d)+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
  (k==='order'&&d.id?orderMarkControls(d):'')+
+ (k==='shipment'&&d.id&&d.status!=='cancel'&&goods?'<div class="bar">'+btn('packing-open','Проверить комплектацию')+
+   (d.packing_checked_at?'<span class="tag new">Комплектация проверена</span>':'')+'</div>':'')+
  (k==='invoice'?invoiceReqStatus(d):['order','shipment'].includes(k)?documentArtStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+
  btn('detail','Связанные документы'+(d.links?.length>1?' '+(d.links.length-1):''),'','data-detail="links" role="tab" aria-selected="'+(detail==='links')+'"')+
@@ -1923,6 +1986,8 @@ document.addEventListener('click',async e=>{
    $('#paper').innerHTML='<h1>'+esc(db.titles[d.kind])+' № '+pad(d.num)+' от '+esc(date(d.date))+'</h1><p>Организация: '+esc(d.organization)+'</p><p>Контрагент: '+esc(clientName(d.client))+'</p>'+
     '<table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Сумма</th></tr></thead><tbody>'+d.items.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.qty)+'</td><td>'+money(cents(x.price))+'</td><td>'+money(x.total)+'</td></tr>').join('')+'</tbody></table><h2>Итого '+money(d.total)+' ₽</h2>';window.print();
   }
+  else if(a==='packing-open'){pending=true;await openPacking();}
+  else if(a==='packing-scan')scanPacking();
   else if(a==='dir-edit'){clientForm=db.clients.find(x=>x.id===Number(b.dataset.id))||false;render();}
   else if(a==='address-book-open')openAddressBook(Number(b.dataset.id));
   else if(a==='address-book-add'){

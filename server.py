@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import acceptance_print, delivery_address, invoice_art, packet_presets, transport_print
+import acceptance_print, delivery_address, invoice_art, packing_check, packet_presets, transport_print
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -27,7 +27,7 @@ create table if not exists seq(kind text primary key, n integer not null);
 create table if not exists docs(id integer primary key, kind text not null, num integer not null, parent integer references docs(id), client integer references clients(id), organization text not null, warehouse text not null, body text not null, rev integer not null default 1, total integer not null, unique(kind,num));
 create table if not exists app_settings(single integer primary key check(single=1), body text not null);
 insert or ignore into app_settings(single,body) values(1,'{"organization":"Моя организация","warehouse":"Основной склад","allow_negative":false}');
-""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA + packet_presets.SCHEMA + delivery_address.SCHEMA
+""" + workflow.SCHEMA + templates.SCHEMA + import_export.SCHEMA + journal_print.SCHEMA + inventory.SCHEMA + template_tags.SCHEMA + invoice_art.SCHEMA + packet_presets.SCHEMA + delivery_address.SCHEMA + packing_check.SCHEMA
 class Bad(ValueError): pass
 def dump(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def txt(o,k,limit=200):
@@ -178,6 +178,7 @@ def present(c,d,full=False,reserve_totals=None):
    goods=stock_items(d['items'])
    r['waybill_review']=torg12.review(document_items(d,goods),parties,UNIT_CODES) if goods else []
    r['transport_review']=transport_print.review(document_items(d,goods)) if goods else []
+   r['packing_checked_at']=packing_check.checked(c,d)
   r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
   r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
@@ -538,6 +539,7 @@ def main():
       with c:
        c.execute('begin immediate')
        if path=='/api/docs': r=make(c,p)
+       elif path=='/api/packing-check':r=packing_check.confirm(app,c,p)
        elif path=='/api/transport-data':r=update_transport(c,p)
        elif path=='/api/inventory':r=inventory.save(app,c,p)
        elif path in ('/api/inventory-apply','/api/inventory-reverse'):r=inventory.transition(app,c,p,path.endswith('reverse'))
@@ -685,6 +687,8 @@ def main():
       parts=path.split('/'); d=get(c,parse_id(parts[3]))
       if len(parts)==5 and parts[4]=='packet':
        return self.result(packet_presets.packet(app,c,d))
+      if len(parts)==5 and parts[4]=='packing-check':
+       return self.result(packing_check.options(app,c,d))
       if len(parts)==5 and parts[4]=='contract-xlsx':
        return self.send(workflow.contract_book(app,c,d['id']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',extra={'Content-Disposition':f'attachment; filename="contract-{d["id"]}.xlsx"'})
       if len(parts)==5 and parts[4]=='portrait-xlsx':
