@@ -118,6 +118,50 @@ def contract_book(s,c,source):
 
 ORDER_MARKS={'printed':'Напечатано','sent':'Отправлено'}
 
+def catalog_price_proposal(s,c,p):
+    """Derive sale-price candidates from a saved document, never from client amounts."""
+    doc=s.get(c,s.parse_id(p.get('id')))
+    if doc['kind'] not in ('order','invoice','shipment') or doc['status']=='cancel':
+        raise s.Bad('Выберите действующий документ продажи.')
+    if type(p.get('rev')) is not int or p['rev']!=doc['rev']:
+        raise s.Bad('Документ изменился. Откройте его заново.')
+    prices={}
+    for line in doc['items']:
+        prices.setdefault(line['product'],set()).add(line['price'])
+    result=[]
+    for product,amounts in prices.items():
+        card=c.execute('select name,sku,price from catalog where id=?',(product,)).fetchone()
+        proposed=min(amounts) if len(amounts)==1 else None
+        issue='Позиция отсутствует в справочнике.' if not card else (
+            'В документе разные цены за единицу.' if proposed is None else '')
+        result.append(dict(product=product,name=card['name'] if card else 'Позиция № '+str(product),
+                           sku=card['sku'] if card else '',current=card['price'] if card else None,
+                           proposed=proposed,issue=issue))
+    return dict(id=doc['id'],rev=doc['rev'],rows=result)
+
+def save_catalog_prices(s,c,p):
+    if p.get('confirm') is not True:raise s.Bad('Подтвердите обновление цен продажи в справочнике.')
+    proposal=catalog_price_proposal(s,c,p)
+    candidates={row['product']:row for row in proposal['rows']}
+    selected=p.get('rows')
+    if not isinstance(selected,list) or not 1<=len(selected)<=500:
+        raise s.Bad('Выберите позиции для обновления.')
+    changes={}
+    for entry in selected:
+        if not isinstance(entry,dict):raise s.Bad('Проверьте выбранные позиции.')
+        product=s.parse_id(entry.get('product'))
+        row=candidates.get(product)
+        if not row or row['issue'] or product in changes:
+            raise s.Bad('Позиция недоступна для обновления или выбрана повторно.')
+        if type(entry.get('expected')) is not int or entry['expected']!=row['current']:
+            raise s.Bad('Цена в справочнике изменилась. Откройте предпросмотр заново.')
+        changes[product]=row
+    changed=[row for row in changes.values() if row['current']!=row['proposed']]
+    c.executemany('update catalog set price=? where id=?',((r['proposed'],r['product']) for r in changed))
+    if changed:
+        history(c,proposal['id'],'Обновлены цены продажи в справочнике. Позиций: '+str(len(changed)))
+    return dict(count=len(changed))
+
 def update_order_marks(s,c,p):
     rows=p.get('rows')
     marks=p.get('marks')

@@ -405,6 +405,43 @@ function canPriceLines(d){
  if(d.kind==='shipment'&&d.parent)return false;
  return !d.id||!db.docs.some(x=>x.parent===d.id)&&!db.deals?.some(x=>x.source===d.id);
 }
+function canSaveCatalogPrices(d){
+ return d?.id&&['order','invoice','shipment'].includes(d.kind)&&d.status!=='cancel'&&d.items.some(x=>x.product);
+}
+let catalogPricePreview;
+async function openCatalogPrices(){
+ if(!canSaveCatalogPrices(draft)||dirty())throw Error('Сначала сохраните документ.');
+ const source=draft;
+ const preview=await api('/api/catalog-price-preview',{id:source.id,rev:source.rev});
+ if(draft!==source||dirty())throw Error('Документ изменился. Откройте предпросмотр заново.');
+ catalogPricePreview=preview;
+ const rows=preview.rows.map(row=>{
+  const eligible=!row.issue&&row.current!==row.proposed;
+  const name=esc(row.name)+(row.sku?' · '+esc(row.sku):'');
+  return [
+   eligible?'<label><input type="checkbox" name="product" value="'+row.product+'"> '+name+'</label>':name,
+   row.current===null?'—':money(row.current),
+   row.proposed===null?'—':money(row.proposed),
+   esc(row.issue||(eligible?'':'Цена совпадает'))
+  ];
+ });
+ modal('Сохранить цены продажи','catalog-prices',
+  simpleTable(['Позиция','В справочнике, ₽','В документе, ₽','Примечание'],rows)+
+  '<label><input type="checkbox" name="confirm" required> Подтверждаю обновление цен продажи в справочнике</label>',
+  'Обновить справочник');
+ dialog.querySelector('button.primary').disabled=!preview.rows.some(row=>!row.issue&&row.current!==row.proposed);
+}
+async function applyCatalogPrices(form){
+ const {id,rev,rows}=catalogPricePreview;
+ if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте предпросмотр заново.');
+ const data=new FormData(form),selected=new Set(data.getAll('product').map(Number));
+ if(!selected.size)throw Error('Выберите позиции для обновления.');
+ const result=await api('/api/catalog-price-apply',{id,rev,confirm:data.has('confirm'),
+  rows:rows.filter(row=>selected.has(row.product)).map(row=>({product:row.product,expected:row.current}))});
+ await refresh();
+ draft=fromSaved(await api('/api/docs/'+id));snapshot=JSON.stringify(draft);
+ return result.count;
+}
 function openLinePrices(discount){
  if(!canPriceLines(draft))throw Error('Цены и скидки не менялись: проверьте состояние и связи документа.');
  const catalog=new Map(db.catalog.map(x=>[x.id,x]));
@@ -536,6 +573,9 @@ dialog.addEventListener('submit',async e=>{
   const f=e.target.id,o=Object.fromEntries(new FormData(e.target));
   if(f==='line-prices'){
    applyLinePrices(e.target);dialog.close();render();notice('Позиции изменены. Сохраните документ.');return;
+  }else if(f==='catalog-prices'){
+   const count=await applyCatalogPrices(e.target);
+   dialog.close();render();notice('Обновлено цен: '+count);return;
   }else if(f==='contract-form'){
    const source=Number(o.source),d=docsById(source),old=db.deals?.find(x=>x.source===source);
    await api('/api/deals',{...o,source,id:old?.id,rev:old?.rev,source_rev:d.rev});
@@ -601,7 +641,7 @@ function lines(){
  const prs=[['','Выберите товар или услугу'],...db.catalog.filter(t=>!internal.includes(draft.kind)||!isService(t)).map(t=>[t.id,(isService(t)?'Услуга · ':'')+(t.sku?t.sku+' · ':'')+t.name])];
  if(isPayment(draft.kind))return '<div class="fields">'+label('Сумма, ₽',inField('amount','number','min="0.01" step="0.01"'))+'</div>';
  const perLine=draft.kind==='order'&&db.settings.line_reserve, pickable=draft.kind!=='return', vat=['added','included'].includes(draft.vat_mode);
- return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+(!draft.parent?btn('inline','+ Товар','','data-type="catalog"'):'')+(['order','invoice','purchase','supplier_invoice'].includes(draft.kind)&&draft.items.length>1?btn('merge','Объединить одинаковые'):'')+(canPriceLines(draft)&&draft.items.some(x=>x.product)?btn('line-price','Расценить')+btn('line-discount','Скидка'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
+ return '<div class="bar">'+btn('add','+ Позиция')+(pickable?btn('pick','Добавить из справочника'):'')+(!draft.parent?btn('inline','+ Товар','','data-type="catalog"'):'')+(['order','invoice','purchase','supplier_invoice'].includes(draft.kind)&&draft.items.length>1?btn('merge','Объединить одинаковые'):'')+(canPriceLines(draft)&&draft.items.some(x=>x.product)?btn('line-price','Расценить')+btn('line-discount','Скидка'):'')+(canSaveCatalogPrices(draft)?btn('catalog-prices','Сохранить цены'):'')+'<span class="muted">Цена и количество редактируются в строке.</span></div><div class="scroll"><table class="lines"><thead><tr><th>№</th><th>Наименование</th><th>Количество</th>'+(perLine?'<th>Резерв</th>':'')+'<th>Ед.</th><th>Цена</th><th>Скидка, %</th>'+(vat?'<th>НДС</th>':'')+'<th class="money">Сумма</th><th></th></tr></thead><tbody>'+
  draft.items.map((x,i)=>'<tr data-line="'+i+'"><td>'+(i+1)+'</td><td><select aria-label="Товар '+(i+1)+'" data-p="product">'+opt(prs,x.product)+'</select></td><td><input data-p="qty" type="number" step="0.001" min="0.001" aria-label="Количество '+(i+1)+'" value="'+esc(x.qty)+'"></td>'+
  (perLine?(serviceLine(x)?'<td>—</td>':'<td><input aria-label="Резерв позиции '+(i+1)+'" type="number" min="0" step="0.001" data-p="reserve_qty" '+(draft.reserve?'disabled':'')+' value="'+esc(draft.reserve?x.qty:x.reserve_qty||'0')+'"></td>'):'')+
  '<td>'+esc(db.catalog.find(p=>p.id===Number(x.product))?.unit||'—')+'</td><td><input type="number" step="0.01" min="0" aria-label="Цена '+(i+1)+'" data-p="price" value="'+esc(x.price)+'"></td><td><input data-p="discount" type="number" min="0" max="100" step="0.01" aria-label="Скидка '+(i+1)+'" value="'+esc(x.discount)+'"></td>'+(vat?'<td><select aria-label="Ставка НДС '+(i+1)+'" data-p="vat_rate">'+opt(vatRates,x.vat_rate)+'</select></td>':'')+'<td class="money" data-line-sum="'+i+'">'+money(line(x))+'</td><td>'+btn('del','×','','aria-label="Убрать позицию '+(i+1)+'"')+'</td></tr>').join('')+
@@ -1754,6 +1794,7 @@ document.addEventListener('click',async e=>{
   else if(a==='detail'){detail=b.dataset.detail;render();}
   else if(a==='pick'){pending=true;await openPicker();}
   else if(a==='line-price'||a==='line-discount')openLinePrices(a==='line-discount');
+  else if(a==='catalog-prices'){pending=true;await openCatalogPrices();}
   else if(a==='clear-reserve'){draft.reserve=false;draft.items.forEach(x=>x.reserve_qty='0');render();}
   else if(a==='add'){draft.items.push({product:'',qty:'1',price:'0',discount:'0'});render();}
   else if(a==='del'){draft.items.splice(Number(b.closest('[data-line]').dataset.line),1);render();}

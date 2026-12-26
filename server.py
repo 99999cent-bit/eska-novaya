@@ -511,6 +511,9 @@ def main():
       if path=='/api/inventory-snapshot':
        c.execute('begin')
        return self.result(inventory.snapshot(app,c,p))
+      if path=='/api/catalog-price-preview':
+       c.execute('begin')
+       return self.result(workflow.catalog_price_proposal(app,c,p))
       if path in ('/api/label-options','/api/label-print'):
        c.execute('begin')
        return self.result((label_print.options if path.endswith('options') else label_print.prepare)(app,c,p))
@@ -542,6 +545,7 @@ def main():
        elif path=='/api/tasks':r=workflow.task(app,c,p)
        elif path=='/api/orders':r=workflow.update_orders(app,c,p)
        elif path=='/api/order-marks':r=workflow.update_order_marks(app,c,p)
+       elif path=='/api/catalog-price-apply':r=workflow.save_catalog_prices(app,c,p)
        elif path=='/api/invoice-requisites':r=update_invoice_snapshot(c,p)
        elif path=='/api/invoice-art':r=invoice_art.save(app,c,p)
        elif path=='/api/invoice-art-refresh':r=invoice_art.refresh(app,c,p)
