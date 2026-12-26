@@ -151,10 +151,25 @@ def compare(left,right,legacy=False):
 
 
 def main():
-    parser=argparse.ArgumentParser(description='Сравнение заполненных XLS/XLSX на вымышленных данных.')
+    parser=argparse.ArgumentParser(description='Сравнение двух таблиц XLS/XLSX или двух PDF на вымышленных данных.')
     parser.add_argument('reference',type=Path)
     parser.add_argument('actual',type=Path)
     args=parser.parse_args()
+    extensions={p.suffix.lower() for p in (args.reference,args.actual)}
+    if extensions=={'.pdf'}:
+        from compare_pdf import compare as compare_pages, DPI
+        try:
+            changes=list(compare_pages(args.reference,args.actual))
+        except Exception:
+            parser.error('Проверьте PDF, ограничения на размер и установку PyMuPDF и Pillow.')
+        print(f'PDF: растровая сверка при {DPI} DPI. Координаты в пикселях от левого верхнего угла.')
+        for page,feature,coords in changes[:50]:
+            label=f'Страница {page}' if page else 'Документ'
+            print(label,feature,*coords)
+        print('Расхождений по проверенным свойствам',len(changes),dict(Counter(kind for _,kind,_ in changes)))
+        return int(bool(changes))
+    if not extensions<={'.xls','.xlsx'}:
+        parser.error('Выберите два файла PDF или два файла XLS/XLSX.')
     legacy=any(p.suffix.lower()=='.xls' for p in (args.reference,args.actual))
     try:
         changes=list(compare(read(args.reference),read(args.actual),legacy))

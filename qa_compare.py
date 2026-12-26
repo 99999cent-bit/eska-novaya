@@ -12,6 +12,89 @@ from openpyxl.worksheet.pagebreak import Break
 from compare_exports import read, compare
 
 
+def test_pdf(folder):
+    import fitz
+    from compare_pdf import compare as compare_pages
+
+    def pdf(name, *, label='SYNTHETIC-PRIVATE-TEXT', shift=0, color=(0, 0, 0),
+            pages=2, rotation=0, title='SYNTHETIC-PRIVATE-TITLE', password=False, width=595):
+        path=folder/(name+'.pdf')
+        with fitz.open() as doc:
+            for number in range(pages):
+                page=doc.new_page(width=width,height=842)
+                page.insert_text((50+shift,70),f'{label} {number+1}')
+                page.draw_rect((60,100,100,125),color=color,fill=color)
+                page.set_rotation(rotation if number==0 else 0)
+            doc.set_metadata({'title':title})
+            options={'encryption':fitz.PDF_ENCRYPT_AES_256,'user_pw':'test','owner_pw':'owner'}
+            doc.save(path,**(options if password else {}))
+        return path
+
+    base=pdf('synthetic-reference')
+    assert not list(compare_pages(base,pdf('same-pages',title='Changed document metadata')))
+    diff=list(compare_pages(base,pdf('text-changed',label='NEW-PRIVATE-TEXT')))
+    assert (1,'text',()) in diff and any(x[:2]==(1,'raster_pixels') for x in diff)
+    diff=list(compare_pages(base,pdf('moved',shift=5)))
+    assert (1,'text_geometry',()) in diff and (1,'text',()) not in diff
+    diff=list(compare_pages(base,pdf('pixel-only',color=(1,0,0))))
+    assert {x[1] for x in diff}=={'raster_pixels'}
+    assert all(110<=x[2][0]<130 and 190<=x[2][1]<210 for x in diff)
+    diff=list(compare_pages(base,pdf('lost-page',pages=1,rotation=90)))
+    assert (0,'page_count',(2,1)) in diff and (2,'missing_page',()) in diff
+    assert (1,'page_geometry',()) in diff and (1,'raster_size',()) in diff
+    assert (3,'extra_page',()) in list(compare_pages(base,pdf('more-pages',pages=3)))
+    reversed_pdf=folder/'reversed.pdf'
+    with fitz.open(base) as doc:
+        doc.select([1,0])
+        doc.save(reversed_pdf)
+    reordered=list(compare_pages(base,reversed_pdf))
+    assert {page for page,kind,_ in reordered if kind=='text'}=={1,2}
+    assert not any(kind in ('page_count','page_geometry') for _,kind,_ in reordered)
+    tool=Path(__file__).with_name('compare_exports.py')
+    def cli(right,code):
+        result=subprocess.run([sys.executable,str(tool),str(base),str(right)],capture_output=True,text=True)
+        assert result.returncode==code,result.stderr
+        log=result.stdout+result.stderr
+        assert 'PRIVATE' not in log and str(folder) not in log and base.name not in log
+        return result.stdout
+    assert '0' in cli(base,0)
+    assert 'raster_pixels' in cli(pdf('changed-art',color=(0,0,1)),1)
+    cli(pdf('password-test',password=True),2)
+    cli(pdf('wide-page',width=5000),2)
+    cli(folder/'unknown.pdf',2)
+    cli(folder/'first.xlsx',2)
+    print('PASS: two PDF pages, pagination, rotation, text offsets, pixel bounds, metadata and private content omitted.')
+
+
+def test_print_exports(folder):
+    """Compare actual filled order exports rendered by the local print path."""
+    import fitz
+    import server
+    from order_print import order_workbook
+    from print_packet import available, pdf
+    from compare_pdf import compare as compare_pages
+    if not available():
+        return
+    goods=dict(product=1,name='Synthetic product',sku='DEMO',unit='шт',
+               qty=1250,price=4000,discount=0,total=5000)
+    order=dict(id=1,num=1,kind='order',items=[goods]*60,total=300000,
+               organization='Synthetic organization',date='2026-12-26T10:00',
+               address='Synthetic address',warehouse='Demo',vat_mode='without')
+    def export(name, data):
+        path=folder/(name+'.pdf')
+        raw=order_workbook(data,'Synthetic customer',server.workbook)
+        path.write_bytes(pdf(server,[('order',1,raw)]))
+        return path
+    long=export('complete',order)
+    with fitz.open(long) as doc:
+        assert len(doc)>1 and sum(p.get_text().count('Synthetic product') for p in doc)==60
+    assert not list(compare_pages(long,export('identical',order)))
+    short=export('shortened',dict(order,items=[goods],total=5000))
+    changes=list(compare_pages(long,short))
+    assert {kind for _,kind,_ in changes}>={'page_count','missing_page','raster_pixels'}
+    print('PASS: real order XLSX → PDF print conversion, 1 vs 60 rows, stable repeat and page loss.')
+
+
 def test(folder):
     a=folder/'first.xlsx'
     b=folder/'second.xlsx'
@@ -80,4 +163,8 @@ def test(folder):
 
 
 if __name__=='__main__':
-    with tempfile.TemporaryDirectory() as tmp:test(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder=Path(tmp)
+        test(folder)
+        test_pdf(folder)
+        test_print_exports(folder)
