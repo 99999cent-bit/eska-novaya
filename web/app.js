@@ -1234,6 +1234,10 @@ function applyCellVisual(td,style,scale){
  st.fontSize=(style.size*scale)+'pt';st.fontWeight=style.bold?'700':'400';st.fontStyle=style.italic?'italic':'normal';
  st.textDecorationLine=style.decoration;st.textDecorationStyle=style.decorationStyle;
  st.color=style.color;st.backgroundColor=style.fill;
+ if(style.gradient){
+  const {angle,stops}=style.gradient;
+  st.backgroundImage='linear-gradient('+angle+'deg, '+stops.map(([offset,color])=>color+' '+(offset*100)+'%').join(', ')+')';
+ }
  st.textAlign=({general:'left',centerContinuous:'center',distributed:'justify',fill:'left'})[style.horizontal]||style.horizontal;
  st.verticalAlign=({center:'middle',distributed:'middle',justify:'middle'})[style.vertical]||style.vertical;
  // Prefer visibility over clipping if a spreadsheet had wrapping disabled.

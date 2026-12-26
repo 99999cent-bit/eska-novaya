@@ -149,6 +149,24 @@ BUILTIN={'1':'0','2':'0.00','3':'#,##0','4':'#,##0.00','9':'0%','10':'0.00%',
          '14':'mm-dd-yy','15':'d-mmm-yy','16':'d-mmm','17':'mmm-yy','18':'h:mm AM/PM','19':'h:mm:ss AM/PM','20':'h:mm','21':'h:mm:ss','22':'m/d/yy h:mm'}
 
 
+def linear_gradient(fill,palette):
+    gradient=fill.find(NS+'gradientFill')
+    if gradient is None or gradient.get('type','linear')!='linear':
+        return None
+    entries=gradient.findall(NS+'stop')
+    if not 2<=len(entries)<=16:
+        return None
+    stops=[]
+    for stop in entries:
+        position=number(stop.get('position'),None,-1,2)
+        shade=color(stop.find(NS+'color'),palette)
+        if position is None or not 0<=position<=1 or not shade:
+            return None
+        stops.append((position,shade))
+    angle=number(gradient.get('degree'),0,-1.7e308,1.7e308)
+    return {'angle':(angle%360+90)%360,'stops':sorted(stops,key=lambda stop:stop[0])}
+
+
 def visual_styles(styles):
     """Canonical style IDs agree with the existing grid. Values are safe data,
     never workbook-generated CSS. Return numeric masks separately.
@@ -196,4 +214,6 @@ def visual_styles(styles):
                          edges=edge,horizontal=enum(align.get('horizontal'),('left','right','center','justify','distributed','centerContinuous','general','fill'),'general'),
                          vertical=enum(align.get('vertical'),('top','center','bottom','justify','distributed'),'bottom'),
                          wrap=align.get('wrapText') in ('1','true'),indent=number(align.get('indent'),0,0,15))
+        gradient=linear_gradient(bg,palette)
+        if gradient:visual[key]['gradient']=gradient
     return formats,visual
