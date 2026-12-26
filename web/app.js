@@ -73,6 +73,7 @@ function go(s,g){
  if(s!==section){pageIndex=0;query='';criteria={};filtersOn=false;sortKey='date';sign=-1;selection.clear()}draft=null;err='';
  section=s;active=g||Object.keys(groups).find(k=>groups[k].some(x=>x[0]===s))||active;render();
 }
+const structuredAddressKinds=['order','invoice','shipment'];
 function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
  const used={}, localUsed={};
  const byTerms=p&&(['return','supplier_return'].includes(kind)||['added','included'].includes(savedVat(p)));
@@ -103,10 +104,13 @@ function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
  }).filter(x=>Number(x.qty)>0);
  return {kind,custom_values:Object.fromEntries((db.layoutInfo?.tags?.[kind]?.custom||[]).map(f=>[String(f.id),f.default_value])),parent:p?.id||null,client:p?.client||'',organization:p?.organization||db.settings.organization,warehouse:p?.warehouse||db.settings.warehouse,
    vat_mode:vatKinds.includes(kind)?(p?savedVat(p):db.settings.vat_default??db.settings.requisites?.invoice_vat_status??''):'',
-   project:p?.project||'',channel:p?.channel||'',address_note:p?.address_note||'',comment:p?.comment||'',address:p?.address||'',date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
+   project:p?.project||'',channel:p?.channel||'',address_note:p?.address_note||'',comment:p?.comment||'',
+   address:(structuredAddressKinds.includes(kind)?p?.address_text??p?.address:p?.address)||'',
+   ...(structuredAddressKinds.includes(kind)?{delivery_address:{...p?.delivery_address}}:{}),
+   date:dayNow(),due:p?.due||'',posted:true,reserve:false,status:'new',items,
    amount:isPayment(kind)&&p?(Math.max(0,Math.min(...saleChain(p).map(x=>x.total-x.paid)))/100).toFixed(2):''};
 }
-function fromSaved(d){return {...d,vat_mode:savedVat(d),client:d.client||'',amount:isPayment(d.kind)?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass','net_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
+function fromSaved(d){return {...d,address:d.address_text??d.address,vat_mode:savedVat(d),client:d.client||'',amount:isPayment(d.kind)?String(d.total/100):'',items:d.items.map(x=>({...x,qty:String(x.qty/1000),price:String(x.price/100),discount:String(x.discount/100),reserve_qty:String((x.reserve_qty||0)/1000),...Object.fromEntries(['per_package','packages','gross_mass','net_mass'].map(k=>[k,x[k]==null?'':String(x[k]/1000)]))}))};}
 async function openDoc(id){
  if(!guard())return;
  inventoryReset();
@@ -134,7 +138,7 @@ function filters(){
  select('client','Контрагент',db.clients.map(x=>[x.id,x.name]))+select('organization','Организация',opts(db.docs.map(x=>x.organization)))+
  select('warehouse','Склад',opts(db.docs.map(x=>x.warehouse)))+select('product','Товар',db.catalog.map(x=>[x.id,x.name]))+
  (['order','invoice','purchase','supplier_invoice'].includes(section)?select('paid','Оплата',parts)+select('shipped',purchases.includes(section)?'Принято':'Отгружено',parts):'')+
- (section==='order'?input('dueStart','Отгрузка с','date')+input('dueEnd','по','date')+input('address','Адрес доставки')+input('project','Проект')+input('channel','Канал продаж')+input('contract','Договор')+
+ (section==='order'?input('dueStart','Отгрузка с','date')+input('dueEnd','по','date')+input('address','Адрес доставки')+input('address_note','Комментарий к адресу доставки')+input('project','Проект')+input('channel','Канал продаж')+input('contract','Договор')+
    select('printed','Напечатано',[['1','Да'],['0','Нет']])+select('sent','Отправлено',[['1','Да'],['0','Нет']]):'')+
  '<button class="primary">Найти</button>'+btn('filter-clear','Очистить')+'</form>';
 }
@@ -144,7 +148,7 @@ function filtered(d){
  const stage=k=>!f[k]||f[k]===(!d[k]?'none':d[k]<d.total?'part':'full');
  return d.kind===section&&contains([pad(d.num),d.comment,clientName(d.client)].join(' '),query)&&
  ['client','organization','warehouse','status'].every(k=>!f[k]||String(d[k])===f[k])&&
- ['address','channel','project'].every(k=>contains(d[k],f[k]))&&
+ ['address','address_note','channel','project'].every(k=>contains(d[k],f[k]))&&
  (!f.contract||contains(dealFor(d)?.number,f.contract))&&
  (!f.posted||Number(f.posted)===Number(d.posted))&&(!f.product||d.items.some(i=>i.product===Number(f.product)))&&
  ['printed','sent'].every(k=>!f[k]||Number(f[k])===Number(Boolean(d[k])))&&
@@ -582,7 +586,10 @@ dialog.addEventListener('submit',async e=>{
    await refresh();if(draft)await openDoc(draft.id);
   }else{
    const res=await api('/api/'+f,o);await refresh();
-   if(f==='clients'){draft.client=res.id;draft.address=o.address}
+   if(f==='clients'){
+    draft.client=res.id;
+    if(!Object.values(draft.delivery_address||{}).some(x=>x.trim()))draft.address=o.address;
+   }
    else draft.items.push({product:res.id,qty:'1',price:o.price,discount:'0'});
   }
   dialog.close();render();notice('Сохранено');
@@ -590,6 +597,14 @@ dialog.addEventListener('submit',async e=>{
 });
 function menu(title,items){return '<details class="menu"><summary class="btn">'+title+' ▾</summary><div class="dropdown">'+items+'</div></details>';}
 function inField(key,type='text',x=''){return '<input type="'+type+'" data-key="'+key+'" value="'+esc(draft[key])+'" '+x+'>'; }
+function deliveryAddressFields(d){
+ if(!structuredAddressKinds.includes(d.kind)||!db.deliveryAddressFields)return '';
+ const address=d.delivery_address||{};
+ return '<details class="formbox" id="delivery-address" '+(Object.values(address).some(Boolean)?'open':'')+
+  '><summary>Адрес доставки по полям</summary><p class="muted">Если строка «Адрес доставки» заполнена, она выводится как полный адрес. Очистите её, чтобы собрать адрес из полей ниже.</p><div class="fields">'+
+  db.deliveryAddressFields.map(([key,title,limit])=>label(esc(title),
+   '<input data-delivery-address="'+key+'" maxlength="'+limit+'" value="'+esc(address[key])+'">')).join('')+'</div></details>';
+}
 const picker={data:null,selected:new Map()};
 function closePicker(){
  const box=$('#picker');
@@ -1266,7 +1281,7 @@ function doc(){
  (k==='invoice'?label('Грузополучатель','<select data-key="consignee" aria-label="Грузополучатель">'+opt([['','Совпадает с плательщиком'],...db.clients.map(x=>[x.id,x.name])],d.consignee)+'</select>'):'')+
  (!internal.includes(k)&&!d.parent?btn('inline','+ Контрагент','plain','data-type="clients"'):'')+
  (['order','purchase','invoice','supplier_invoice'].includes(k)?label(k==='order'?'План. дата отгрузки':k==='purchase'?'План. дата приёмки':'Срок оплаты',inField('due','date')):'')+
- label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+customDocumentFields(d)+
+ label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+deliveryAddressFields(d)+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
  (k==='order'&&d.id?orderMarkControls(d):'')+
  (k==='invoice'?invoiceReqStatus(d):['order','shipment'].includes(k)?documentArtStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
@@ -1662,6 +1677,7 @@ function onInput(e){
  if(t.matches('#layout-form select[name=kind]')){layoutKind=t.value;render();return;}
  if(t.matches('#custom-tag-form select[name=type]')){$('#tag-default').innerHTML=tagInput(t.value,'','name="default_value" aria-label="По умолчанию"');return;}
  if(draft&&t.dataset.customTag){(draft.custom_values??={})[t.dataset.customTag]=t.value;return;}
+ if(draft&&t.dataset.deliveryAddress){(draft.delivery_address??={})[t.dataset.deliveryAddress]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.transport){(draft.transport??={})[t.dataset.transport]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.upd){(draft.upd??={})[t.dataset.upd]=t.value;return;}
  if(draft?.kind==='shipment'&&t.dataset.ship){(draft.shipping??={})[t.dataset.ship]=t.value;return;}
@@ -1671,7 +1687,8 @@ function onInput(e){
   draft[key]=t.type==='checkbox'?t.checked:t.value;
   if(key==='vat_mode'){render();$('[data-key=vat_mode]').focus();return;}
   if(key==='reserve'){render();$('[data-key=reserve]').focus();return;}
-  if(key==='client'&&(!draft.address||draft.address===previousClientAddress))draft.address=db.clients.find(x=>x.id===Number(t.value))?.address||'';
+  if(key==='client'&&!Object.values(draft.delivery_address||{}).some(x=>x.trim())&&(!draft.address||draft.address===previousClientAddress))
+   draft.address=db.clients.find(x=>x.id===Number(t.value))?.address||'';
   if(key==='client'&&$('input[data-key="address"]'))$('input[data-key="address"]').value=draft.address;
  }else{
   const i=Number(t.closest('[data-line]').dataset.line), item=draft.items[i];

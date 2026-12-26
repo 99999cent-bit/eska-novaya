@@ -1,5 +1,5 @@
 """ESKA New: standalone local demonstration. Python standard library only."""
-import acceptance_print, invoice_art, packet_presets, transport_print
+import acceptance_print, delivery_address, invoice_art, packet_presets, transport_print
 import sys, workflow, templates, import_export, journal_print, print_packet, label_print, inventory, template_tags
 app=sys.modules[__name__]
 import argparse, contextlib, datetime as dt, html, io, json, sqlite3, urllib.parse as up, webbrowser, zipfile
@@ -312,6 +312,8 @@ def make(c,p):
  if kind in PAYMENTS:body.update(incoming_no=txt(p,'incoming_no'),purpose=txt(p,'purpose',500))
  if kind in ('order','invoice','shipment','return'):
   body.update(project=txt(p,'project'),channel=txt(p,'channel'),address_note=txt(p,'address_note',450),external_code=txt(p,'external_code'))
+ if kind in delivery_address.KINDS:
+  body.update(delivery_address.saved(app,p,old,basis))
  if kind=='order':
   body.update({key:(old or {}).get(key,False) for key in workflow.ORDER_MARKS})
   body['order_snapshot']=(old.get('order_snapshot') if old and (org,client)==(old['organization'],old['client']) else None) or invoice_snapshot(c,dict(organization=org,client=client))
@@ -662,7 +664,7 @@ def main():
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]
       for (rid,_),n in by_order.items():totals[rid]=totals.get(rid,0)+n
-      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,transportFields=transport_print.FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,selectionFields=templates.SELECTION_FIELDS,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,transport=transport_print.TOKENS,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
+      return self.result(dict(settings=h,invoiceArtwork=invoice_art.info(app,c,h['organization']),inventory=inventory.listing(c),journalViews={k:journal_print.view(c,k) for k in journal_print.TITLES},waybillFields=SHIPMENT_FIELDS,transportFields=transport_print.FIELDS,deliveryAddressFields=delivery_address.FIELDS,layoutInfo=dict(legacyXls=templates.legacy_xls.available(),tags=template_tags.dictionary(c,TITLES),tagTypes=template_tags.TYPES,journals=journal_print.SCHEMAS,fixed=templates.FIXED,line=templates.LINE,selectionFields=templates.SELECTION_FIELDS,waybill=templates.WAYBILL_FIELDS+templates.WAYBILL_LINES,transport=transport_print.TOKENS,templates=templates.listing(c)),importHistory=[dict(x) for x in c.execute('select * from import_history order by id desc limit 20')],deals=workflow.deals(app,c),tasks=[dict(x) for x in c.execute('select * from tasks order by done,due,id')],catalog=balances[h['warehouse']],balances=balances,clients=[client_record(c,x[0]) for x in c.execute('select id from clients order by name,id')],docs=[dict(x,reserved_qty=totals.get(x['id'],0)) for x in rows],titles=TITLES,child={k:sorted(v) for k,v in CHILD.items()}))
      if path=='/api/picking':
       c.execute('begin')
       q=up.parse_qs(up.urlparse(self.path).query)

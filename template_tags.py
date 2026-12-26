@@ -5,7 +5,7 @@ import datetime as dt
 import re
 from decimal import Decimal
 from vat import round_ratio
-import transport_print, invoice_art
+import delivery_address, transport_print, invoice_art
 from order_print import number_in_words, amount_in_words
 
 SCHEMA="""create table if not exists document_tag(
@@ -81,6 +81,9 @@ def standard(kind):
     if kind not in ('payment','outgoing'):
         fixed+=PRODUCT_DOC;line+=POSITION
     if kind=='order':line.append(('position.reserve','MS.Reserve','Резерв позиции в заказе'))
+    if kind in ('order','shipment'):
+        fixed += [('o.address.'+expr,'MS.Address.'+key,label)
+                  for key,label,_,expr in delivery_address.FIELDS]
     if kind in ('order','purchase'):
         fixed.append(('formatter.getExcelDate(o.deliveryPlannedMoment)','MS.Due','Плановая дата отгрузки / приёмки'))
     if kind in ('invoice','supplier_invoice'):
@@ -250,6 +253,8 @@ def extra_values(s,c,d,parties,tax):
         fixed['MS.Consignee']=parties.get('consignee',{}).get('name','')
         packages=transport_print.totals(d)['packages']
         fixed['MS.Packages']='' if packages is None else packages
+    address=d.get('delivery_address',{})
+    fixed.update({'MS.Address.'+key:address.get(key,'') for key,_,_,_ in delivery_address.FIELDS})
     fixed.update(custom_export(c,d))
     return fixed
 
