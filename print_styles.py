@@ -167,6 +167,24 @@ def linear_gradient(fill,palette):
     return {'angle':(angle%360+90)%360,'stops':sorted(stops,key=lambda stop:stop[0])}
 
 
+HATCH_ANGLES={'Horizontal':(0,),'Vertical':(90,),'Down':(225,),'Up':(135,),
+              'Grid':(0,90),'Trellis':(225,135)}
+HATCHES={prefix+name:(angles,width,4.25 if name in ('Down','Up','Trellis') else 6)
+         for prefix,width in (('light',.75),('dark',1.5)) for name,angles in HATCH_ANGLES.items()}
+
+
+def hatch_pattern(pattern,palette):
+    if pattern is None:
+        return None
+    style=HATCHES.get(pattern.get('patternType'))
+    if not style:
+        return None
+    angles,width,period=style
+    return {'angles':angles,'foreground':color(pattern.find(NS+'fgColor'),palette,default='#000000'),
+            'background':color(pattern.find(NS+'bgColor'),palette,default='#FFFFFF'),
+            'width':width,'period':period}
+
+
 def visual_styles(styles):
     """Canonical style IDs agree with the existing grid. Values are safe data,
     never workbook-generated CSS. Return numeric masks separately.
@@ -216,4 +234,6 @@ def visual_styles(styles):
                          wrap=align.get('wrapText') in ('1','true'),indent=number(align.get('indent'),0,0,15))
         gradient=linear_gradient(bg,palette)
         if gradient:visual[key]['gradient']=gradient
+        hatch=hatch_pattern(pattern,palette)
+        if hatch:visual[key]['hatch']=hatch
     return formats,visual

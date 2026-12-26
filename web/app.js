@@ -1237,6 +1237,24 @@ function applyCellVisual(td,style,scale){
  if(style.gradient){
   const {angle,stops}=style.gradient;
   st.backgroundImage='linear-gradient('+angle+'deg, '+stops.map(([offset,color])=>color+' '+(offset*100)+'%').join(', ')+')';
+ }else if(style.hatch){
+  const {angles,foreground,background,width,period}=style.hatch;
+  st.backgroundColor=background;
+  // Chromium PDF preserves tiled linear gradients. A diagonal tile spans two strokes.
+  st.backgroundImage=angles.map(angle=>{
+   const span=angle%90===0?1:2;
+   const edge=100*width/period/span;
+   const stops=[foreground+' 0%',foreground+' '+edge+'%', 'transparent '+edge+'%'];
+   if(span===2)stops.push('transparent 50%',foreground+' 50%',foreground+' '+(50+edge)+'%','transparent '+(50+edge)+'%');
+   return 'linear-gradient('+angle+'deg, '+stops.join(', ')+')';
+  }).join(', ');
+  st.backgroundSize=angles.map(angle=>{
+   const axis=period*scale+'pt';
+   if(angle===0)return '100% '+axis;
+   if(angle===90)return axis+' 100%';
+   const tile=period*Math.SQRT2*scale+'pt';
+   return tile+' '+tile;
+  }).join(', ');
  }
  st.textAlign=({general:'left',centerContinuous:'center',distributed:'justify',fill:'left'})[style.horizontal]||style.horizontal;
  st.verticalAlign=({center:'middle',distributed:'middle',justify:'middle'})[style.vertical]||style.vertical;

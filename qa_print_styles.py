@@ -33,6 +33,7 @@ def sample(wide=False):
     s['A3']='Товар';s['B3']='Кол-во';s['C3']='Сумма';s['D3']='Время'
     s['B3'].fill=GradientFill(stop=[Stop(Color(theme=4),0),Stop(Color(indexed=32),.25),Stop(Color(rgb='FFFF2200'),1)])
     s['A4']='${position.good.name}';s['B4']='${position.quantity}';s['B4'].number_format='0.###';s['C4']='{{Сумма}}';s['C4'].number_format='0.00';s['D4']=.5;s['D4'].number_format='hh:mm:ss'
+    s['B4'].fill=PatternFill('lightTrellis',fgColor=Color(indexed=32),bgColor=Color(theme=5,tint=.5))
     s['A4'].font=Font(name='DejaVu Sans',size=12,color='FF004488');s['A4'].alignment=Alignment(wrap_text=True)
     s['A5']='Итого';s['B5']='{{Итого}}';s['B5'].number_format='#,##0.00';s['C5']=True;s['D5']='=НЕ ФОРМУЛА';s['D5'].data_type='s'
     # Deliberately awkward font name, accepted as workbook data but not CSS.
@@ -66,7 +67,11 @@ def test(td):
         j.append(['Учебный журнал']);j.append(['{{Строка.№}}','{{Строка.Контрагент}}'])
         j['A1'].fill=GradientFill(degree=90,stop=('FF0011FF','FFFF2200'))
         j['A1'].alignment=Alignment(vertical='center')
+        j['B1']='Учебная штриховка'
+        j['B1'].fill=PatternFill('darkHorizontal',fgColor='FF440077',bgColor='FFFFEE99')
+        j['B1'].alignment=Alignment(vertical='center')
         j.column_dimensions['A'].width=24
+        j.column_dimensions['B'].width=26
         j.row_dimensions[1].height=32
         api('layouts',dict(kind='list-order',title='Градиент списка',file=base64.b64encode(encoded(journal)).decode()))
         assert api(f'layouts/{first}')==raw
@@ -77,6 +82,8 @@ def test(td):
         assert s['A2'].font.color.indexed==32 and x._colors[32]=='FFAA00CC'
         assert [(stop.position,stop.color.type,stop.color.value) for stop in s['B3'].fill.stop]==[
             (0,'rgb','FF112233'),(.25,'indexed',32),(1,'rgb','FFFF2200')]
+        assert s['B4'].fill.patternType==s['B5'].fill.patternType=='lightTrellis'
+        assert s['B4'].fill.fgColor.indexed==32 and s['B4'].fill.bgColor.rgb=='FF709FCF'
         assert s['A4'].value=='=Товар P001' and s['A4'].data_type=='s'
         assert s['A5'].value=='Товар P002' and s['B6'].value==41.2 and s['C6'].value is True
         assert s['D6'].value=='=НЕ ФОРМУЛА' and s['D6'].data_type=='s'
@@ -101,9 +108,14 @@ def test(td):
         assert values['2,5']['horizontal']=='right' and values['ИСТИНА']['horizontal']=='center'
         assert values['Код']['color']=='#AA00CC' and values['=НЕ ФОРМУЛА']['font']=='Arial'
         assert values['Кол-во']['gradient']=={'angle':90,'stops':[[0,'#112233'],[.25,'#AA00CC'],[1,'#FF2200']]}
+        assert values['2,5']['hatch']==dict(angles=[225,135],foreground='#AA00CC',background='#709FCF',
+                                         width=.75,period=4.25)
         ns=print_styles.NS
         unsupported=ET.Element(ns+'fill');ET.SubElement(unsupported,ns+'gradientFill',type='path')
         assert print_styles.linear_gradient(unsupported,print_styles.PALETTE) is None
+        assert print_styles.hatch_pattern(ET.Element(ns+'patternFill',patternType='gray125'),print_styles.PALETTE) is None
+        assert print_styles.hatch_pattern(ET.Element(ns+'patternFill',patternType='lightGrid'),print_styles.PALETTE)=={
+            'angles':(0,90),'foreground':'#000000','background':'#FFFFFF','width':.75,'period':6}
         assert print_styles.format_number('-1.225',print_styles.number_spec('0.00'))=='-1,23'
         assert print_styles.format_number('1e999999999',print_styles.number_spec('dd.mm.yyyy'))=='1e999999999'
         assert print_styles.format_number('1e999999999',print_styles.number_spec('0.00%'))=='1e999999999'
@@ -128,6 +140,9 @@ def test(td):
             assert code.evaluate('(el)=>getComputedStyle(el).borderLeftStyle')=='dashed'
             css=paper.get_by_text('Кол-во',exact=True).evaluate('(el)=>getComputedStyle(el).backgroundImage')
             assert css=='linear-gradient(90deg, rgb(17, 34, 51) 0%, rgb(170, 0, 204) 25%, rgb(255, 34, 0) 100%)'
+            css=paper.get_by_text('2,5',exact=True).first.evaluate(
+                '(el)=>{const s=getComputedStyle(el);return [s.backgroundColor,s.backgroundImage]}')
+            assert css[0]=='rgb(112, 159, 207)' and css[1].count('linear-gradient')==2 and 'rgb(170, 0, 204)' in css[1]
             assert paper.get_by_text('00042',exact=True).evaluate('(el)=>getComputedStyle(el).textAlign')=='right'
             assert paper.get_by_text('ИСТИНА',exact=True).evaluate('(el)=>getComputedStyle(el).textAlign')=='center'
             assert paper.get_by_text('=НЕ ФОРМУЛА',exact=True).evaluate('(el)=>getComputedStyle(el).fontFamily').startswith('Arial')
@@ -174,6 +189,9 @@ def test(td):
             gradient=heading.evaluate('(el)=>getComputedStyle(el).backgroundImage')
             assert gradient in ('linear-gradient(180deg, rgb(0, 17, 255) 0%, rgb(255, 34, 0) 100%)',
                                 'linear-gradient(rgb(0, 17, 255) 0%, rgb(255, 34, 0) 100%)'),gradient
+            hatch_style=paper.get_by_text('Учебная штриховка',exact=True).evaluate(
+                '(el)=>getComputedStyle(el).backgroundImage')
+            assert 'linear-gradient' in hatch_style,hatch_style
             page.emulate_media(media='print');pdf=td/'journal-gradient.pdf'
             page.pdf(path=str(pdf),prefer_css_page_size=True,print_background=True)
             with fitz.open(pdf) as f:
@@ -184,6 +202,10 @@ def test(td):
                 top=pixels.pixel(round(x_coord),round(text.y0+2))
                 bottom=pixels.pixel(round(x_coord),round(text.y1+5))
                 assert top[2]>top[0] and bottom[0]>bottom[2],(top,bottom,text)
+                hatch=page_pdf.search_for('Учебная штриховка')[0]
+                stripe_pixels=[pixels.pixel(round(hatch.x1+5),y) for y in range(round(hatch.y0),round(hatch.y1+5))]
+                assert any(r<100 and g<40 and b>r for r,g,b in stripe_pixels),stripe_pixels
+                assert any(r>240 and g>200 and b<200 for r,g,b in stripe_pixels),stripe_pixels
             assert not errors,errors
             br.close()
         print('PASS: computed CSS, physical portrait/landscape margins, font size/color, PDF colors, scale-to-width, mixed-orientation packet and rule cleanup.')
