@@ -1,6 +1,6 @@
 """Offline diagnostic for two filled, synthetic spreadsheets. No cell values in output."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -8,6 +8,7 @@ import print_styles
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 
 def cell_ref(row,col):
@@ -19,6 +20,41 @@ def typed(value):
     if isinstance(value,(int,float)):return ('number',value)
     if isinstance(value,(datetime.datetime,datetime.date,datetime.time)):return ('date',value)
     return ('text',value)
+
+
+def typed_cell(cell):
+    value=cell.value
+    if cell.data_type=='f':
+        if isinstance(value,ArrayFormula):
+            return ('f','array',value.ref,value.text)
+        if isinstance(value,DataTableFormula):
+            return ('f','dataTable',tuple(dict(value).items()))
+        return ('f',value)
+    if cell.data_type=='e':
+        return ('e',value)
+    return typed(value)
+
+
+def formula_results(path,book,features):
+    formula_cells=defaultdict(set)
+    for (index,feature,ref),value in features.items():
+        if feature=='value' and value[0]=='f':
+            formula_cells[index].add(ref)
+    if not formula_cells:
+        return
+    cached=load_workbook(path,data_only=True,read_only=True,keep_links=False)
+    try:
+        for index,sheet in enumerate(book,1):
+            refs=formula_cells.get(index)
+            if not refs:
+                continue
+            for row in cached[sheet.title].iter_rows(max_row=sheet.max_row,max_col=sheet.max_column):
+                for cell in row:
+                    ref=getattr(cell,'coordinate',None)
+                    if ref in refs and cell.value is not None:
+                        yield (index,'formula_result',ref),typed_cell(cell)
+    finally:
+        cached.close()
 
 
 def image_features(sheet):
@@ -110,8 +146,7 @@ def xlsx(book):
                     if style['fill']!=(None,) or any(style['border'][:-2]):
                         yield (index,'blank_layout',addr),tuple(style[k] for k in ('fill','border','border_color'))
                 continue
-            value=(cell.data_type,cell.value) if cell.data_type in ('f','e') else typed(cell.value)
-            yield (index,'value',addr),value
+            yield (index,'value',addr),typed_cell(cell)
             f=cell.font
             yield (index,'font',addr),(theme_fonts.get(f.scheme,f.name),f.sz,bool(f.b),bool(f.i))
             for key,detail in cell_style(cell,shade).items():
@@ -134,7 +169,8 @@ def xls(book):
                 v=cell.value
                 if cell.ctype==xlrd.XL_CELL_DATE:v=xlrd.xldate_as_datetime(v,book.datemode)
                 if cell.ctype==xlrd.XL_CELL_BOOLEAN:v=bool(v)
-                yield (index,'value',addr),('e',v) if cell.ctype==xlrd.XL_CELL_ERROR else typed(v)
+                value=('e',xlrd.error_text_from_code.get(v,v)) if cell.ctype==xlrd.XL_CELL_ERROR else typed(v)
+                yield (index,'value',addr),value
                 xf=book.xf_list[cell.xf_index]
                 f=book.font_list[xf.font_index]
                 yield (index,'font',addr),(f.name,f.height/20,bool(f.bold or f.weight>=700),bool(f.italic))
@@ -158,7 +194,9 @@ def read(path):
         book=load_workbook(path,keep_links=False)
     if any('drawing' in str(w.message).lower() or 'image' in str(w.message).lower() for w in caught):
         raise ValueError('В книге есть неподдерживаемые изображения или рисунки.')
-    return book.sheetnames,dict(xlsx(book))
+    features=dict(xlsx(book))
+    features.update(formula_results(path,book,features))
+    return book.sheetnames,features
 
 
 def compare(left,right,legacy=False):
@@ -169,8 +207,15 @@ def compare(left,right,legacy=False):
     common={'column','row','merge','value','font','format','wrap'}
     missing=object()
     for key in sorted(a.keys()|b.keys()):
-        if legacy and key[1] not in common:continue
-        if a.get(key,missing)!=b.get(key,missing):yield key
+        index,feature,ref=key
+        if legacy and feature not in common:continue
+        left_value=a.get(key,missing)
+        right_value=b.get(key,missing)
+        if legacy and feature=='value':
+            result_key=(index,'formula_result',ref)
+            left_value=a.get(result_key,left_value)
+            right_value=b.get(result_key,right_value)
+        if left_value!=right_value:yield key
 
 
 def main():

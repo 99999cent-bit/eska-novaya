@@ -7,9 +7,64 @@ import tempfile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Border, Font, PatternFill, Side
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 from openpyxl.worksheet.pagebreak import Break
 
 from compare_exports import read, compare
+
+
+def test_formulas(folder):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    original=folder/'formula-original.xlsx'
+    book=Workbook()
+    sheet=book.active
+    sheet['A1']='=1+1'
+    sheet['A2']='=1=2'
+    sheet['A3']='="SYNTHETIC-PRIVATE"'
+    sheet['A4']='=1/0'
+    sheet['B1']=ArrayFormula('B1:B2','=A1:A2*2')
+    sheet['C1']=DataTableFormula('C1:C2',r1='D1')
+    book.save(original)
+    assert not list(compare(read(original),read(original)))
+    ns='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    sheet_path='xl/worksheets/sheet1.xml'
+
+    def cached(name,results):
+        destination=folder/(name+'.xlsx')
+        with ZipFile(original) as source,ZipFile(destination,'w') as target:
+            for entry in source.namelist():
+                data=source.read(entry)
+                if entry==sheet_path:
+                    root=ET.fromstring(data)
+                    for cell in root.iter(ns+'c'):
+                        value=results.get(cell.attrib['r'])
+                        if value:
+                            cell.attrib['t'],cell.find(ns+'v').text=value
+                    data=ET.tostring(root)
+                target.writestr(entry,data)
+        return destination
+
+    values={'A1':('n','2'),'A2':('b','0'),'A3':('str','SYNTHETIC-PRIVATE'),'A4':('e','#DIV/0!')}
+    filled=cached('formula-saved',values)
+    changed=cached('formula-changed',values|{'A1':('n','0'),'A2':('n','0'),'A3':('str','DIFFERENT-PRIVATE'),
+                                             'A4':('str','#DIV/0!')})
+    expected=[(1,'formula_result',f'A{i}') for i in range(1,5)]
+    assert list(compare(read(original),read(filled)))==expected
+    assert list(compare(read(filled),read(changed)))==expected
+    assert not list(compare(read(filled),read(filled)))
+    assert read(filled)[1][1,'formula_result','A2']==('boolean',False)
+    book.active['B1']=ArrayFormula('B1:B3','=A1:A3*2')
+    book.active['C1']=DataTableFormula('C1:C2',r1='D2')
+    altered=folder/'formula-metadata.xlsx'
+    book.save(altered)
+    assert list(compare(read(original),read(altered)))==[(1,'value','B1'),(1,'value','C1')]
+    result=subprocess.run([sys.executable,str(Path(__file__).with_name('compare_exports.py')),
+                           str(filled),str(changed)],capture_output=True,text=True,check=False)
+    assert result.returncode==1 and 'formula_result A3' in result.stdout
+    assert all(value not in result.stdout+result.stderr for value in ('PRIVATE','#DIV/0!',str(folder)))
+    print('PASS: cached numbers, booleans, text, errors and missing results, array/data-table metadata and redacted report.')
 
 
 def test_pdf(folder):
@@ -201,12 +256,27 @@ def test(folder):
         delta=list(compare(left,read(a),legacy=True))
         assert not any(key in ('value','merge') for _,key,_ in delta),delta[:10]
         assert (1,'value','C3') in list(compare(left,read(b),legacy=True))
+        formulas=folder/'recalculate.xlsx'
+        workbook=Workbook()
+        workbook.active['A1']='=1+1'
+        workbook.active['A2']='=1/0'
+        workbook.save(formulas)
+        recalc=folder/'recalc';recalc.mkdir()
+        for fmt,target in (('xlsx',recalc),('xls',folder)):
+            subprocess.run(['soffice','-env:UserInstallation='+(folder/'profile').as_uri(),'--headless',
+                            '--convert-to',fmt,'--outdir',str(target),str(formulas)],check=True,timeout=120)
+        xlsx=read(recalc/formulas.name)
+        xls=read(formulas.with_suffix('.xls'))
+        assert xlsx[1][1,'formula_result','A1']==('number',2)
+        assert xlsx[1][1,'formula_result','A2']==('e','#DIV/0!')
+        assert not any(key=='value' for _,key,_ in compare(xlsx,xls,legacy=True))
         print('PASS: XLS via LibreOffice, xlrd and mixed-format value and merge comparisons.')
 
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         folder=Path(tmp)
+        test_formulas(folder)
         test(folder)
         test_pdf(folder)
         test_print_exports(folder)
