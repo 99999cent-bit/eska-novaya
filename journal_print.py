@@ -1,6 +1,7 @@
 """Export the selected rows of a sales journal in the visible order."""
 from decimal import Decimal
 import json
+import packing_check
 from order_print import sheet_builder,styled_workbook,column_number
 
 SCHEMA="""create table if not exists journal_views(
@@ -15,10 +16,11 @@ END={'state':('Статус',144),'comment':('Комментарий',230)}
 MORE={'warehouse':('Склад',160),'posted':('Проведено',132),'project':('Проект',160),
       'channel':('Канал продаж',152),'address':('Адрес доставки',230),'external_code':('Внешний код',140)}
 ORDER_MARKS={'printed':('Напечатано',128),'sent':('Отправлено',128)}
+PACKING={'packing_checked_at':('Комплектация проверена',175)}
 
 def defaults(kind):
     base={**BASIC,**(ORDER if kind=='order' else {}),**END}
-    optional={**MORE,**(ORDER_MARKS if kind=='order' else {})}
+    optional={**MORE,**(ORDER_MARKS if kind=='order' else {}),**(PACKING if kind in packing_check.KINDS else {})}
     return [dict(key=k,title=label,width=w,shown=k in base) for k,(label,w) in {**base,**optional}.items()]
 
 def view(c,kind):
@@ -71,9 +73,10 @@ STATUSES=dict(new='Новый',confirmed='Подтверждён',assembled='С�
 
 def field_name(key):
     key={'client':'customer','status':'state'}.get(key,key)
-    captions={**BASIC,**ORDER,**END,**MORE,**ORDER_MARKS,'currency':('Валюта',)}
+    captions={**BASIC,**ORDER,**END,**MORE,**ORDER_MARKS,**PACKING,'currency':('Валюта',)}
     names={'date':'ДатаВремя','due':'ПланОтгрузки','billed':'ВыставленоСчетов',
-           'channel':'КаналПродаж','address':'АдресДоставки','external_code':'ВнешнийКод'}
+           'channel':'КаналПродаж','address':'АдресДоставки','external_code':'ВнешнийКод',
+           'packing_checked_at':'КомплектацияПроверена'}
     return 'Строка.'+names.get(key,captions[key][0])
 
 def schema(kind):
@@ -188,6 +191,7 @@ def report(s,c,p):
         for d in selected.values():d['reserved_qty']=0
         for (ident,_),qty in reserved.items():
             if ident in selected:selected[ident]['reserved_qty']+=qty
+    checked=packing_check.current(c) if kind in packing_check.KINDS else {}
     def records(d):
         values=dict(d,num=f"{d['num']:05}",posted='Да' if d['posted'] else 'Нет',
                     date='.'.join(reversed(d['date'][:10].split('-')))+' '+d['date'][11:16],
@@ -196,6 +200,8 @@ def report(s,c,p):
                       due='.'.join(reversed((d.get('due') or '').split('-'))) or '—')
         if kind=='order':
             values.update({key:'Да' if d.get(key) else 'Нет' for key in ORDER_MARKS})
+        if kind in packing_check.KINDS:
+            values['packing_checked_at']='Да' if checked.get(d['id']) else 'Нет'
         for key in keys:values.setdefault(key,'')
         return values
     if template:return custom_report(s,c,p,selected,records)

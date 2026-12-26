@@ -74,6 +74,7 @@ function go(s,g){
  section=s;active=g||Object.keys(groups).find(k=>groups[k].some(x=>x[0]===s))||active;render();
 }
 const structuredAddressKinds=['order','invoice','shipment'];
+const packingKinds=['order','shipment'];
 function empty(kind,p=null){const catalog=new Map(db.catalog.map(x=>[x.id,x]));
  const used={}, localUsed={};
  const byTerms=p&&(['return','supplier_return'].includes(kind)||['added','included'].includes(savedVat(p)));
@@ -140,6 +141,7 @@ function filters(){
  (['order','invoice','purchase','supplier_invoice'].includes(section)?select('paid','Оплата',parts)+select('shipped',purchases.includes(section)?'Принято':'Отгружено',parts):'')+
  (section==='order'?input('dueStart','Отгрузка с','date')+input('dueEnd','по','date')+input('address','Адрес доставки')+input('address_note','Комментарий к адресу доставки')+input('project','Проект')+input('channel','Канал продаж')+input('contract','Договор')+
    select('printed','Напечатано',[['1','Да'],['0','Нет']])+select('sent','Отправлено',[['1','Да'],['0','Нет']]):'')+
+ (packingKinds.includes(section)?select('packing_checked_at','Комплектация проверена',[['1','Да'],['0','Нет']]):'')+
  '<button class="primary">Найти</button>'+btn('filter-clear','Очистить')+'</form>';
 }
 const contains=(str,q)=>!q||String(str||'').toLocaleLowerCase('ru').includes(q.toLocaleLowerCase('ru'));
@@ -151,7 +153,7 @@ function filtered(d){
  ['address','address_note','channel','project'].every(k=>contains(d[k],f[k]))&&
  (!f.contract||contains(dealFor(d)?.number,f.contract))&&
  (!f.posted||Number(f.posted)===Number(d.posted))&&(!f.product||d.items.some(i=>i.product===Number(f.product)))&&
- ['printed','sent'].every(k=>!f[k]||Number(f[k])===Number(Boolean(d[k])))&&
+ ['printed','sent','packing_checked_at'].every(k=>!f[k]||Number(f[k])===Number(Boolean(d[k])))&&
  (!f.start||d.date.slice(0,10)>=f.start)&&(!f.end||d.date.slice(0,10)<=f.end)&&
  (!f.dueStart||d.due>=f.dueStart)&&(!f.dueEnd||d.due&&d.due<=f.dueEnd)&&stage('paid')&&stage('shipped');
 }
@@ -339,7 +341,7 @@ function listDocs(){
  const pager=pages>1?'<div class="bar pager">'+btn('page-back','Назад','',pageIndex?'':'disabled')+
   '<span>Страница '+(pageIndex+1)+' из '+pages+' · строк '+all.length+'</span>'+btn('page-next','Далее','',pageIndex+1<pages?'':'disabled')+'</div>':'';
  const nums=['total','paid','shipped','billed','reserved_qty'];
- const format=(k,v)=>['posted','printed','sent'].includes(k)?(v?'Да':'Нет'):k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
+ const format=(k,v)=>['posted','printed','sent','packing_checked_at'].includes(k)?(v?'Да':'Нет'):k==='reserved_qty'?qty(v):nums.includes(k)?money(v):['date','due'].includes(k)?esc(date(v)):esc(v);
  const selected=all.filter(x=>selection.has(x.id));
  const statusAction=order?'<select id="batch-status" aria-label="Новый статус">'+opt(Object.entries(statuses))+'</select>'+btn('change-status','Изменить статус')+
   '<select id="batch-mark" aria-label="Ручная отметка">'+opt([['printed:1','Напечатано · Да'],['printed:0','Напечатано · Нет'],['sent:1','Отправлено · Да'],['sent:0','Отправлено · Нет']])+'</select>'+
@@ -584,10 +586,10 @@ function countedAmount(value){
  return Number(whole)*1000+Number(fraction.padEnd(3,'0'));
 }
 async function openPacking(){
- if(dirty())throw Error('Сначала сохраните отгрузку.');
+ if(dirty())throw Error('Сначала сохраните документ.');
  const source=draft;
  const data=await api('/api/docs/'+source.id+'/packing-check');
- if(data.rev!==source.rev||draft!==source||dirty())throw Error('Отгрузка изменилась. Откройте её заново.');
+ if(data.rev!==source.rev||draft!==source||dirty())throw Error('Документ изменился. Откройте его заново.');
  packingCheck=data;
  const rows=data.rows.map(row=>[
   esc(row.name)+'<small class="muted"> '+esc(row.sku||'')+' · '+esc(row.unit)+'</small>',
@@ -661,8 +663,9 @@ dialog.addEventListener('submit',async e=>{
    applyLinePrices(e.target);dialog.close();render();notice('Позиции изменены. Сохраните документ.');return;
   }else if(f==='packing-check'){
    const {id,rev}=packingCheck;
-   if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Отгрузка изменилась. Откройте проверку заново.');
+   if(draft?.id!==id||draft.rev!==rev||dirty())throw Error('Документ изменился. Откройте проверку заново.');
    const saved=await api('/api/packing-check',{id,rev,counts:updatePacking()});
+   await refresh();
    draft=fromSaved(saved);snapshot=JSON.stringify(draft);
    dialog.close();render();notice('Комплектация проверена');return;
   }else if(f==='catalog-prices'){
@@ -1389,7 +1392,7 @@ function doc(){
  label('Комментарий','<textarea data-key="comment" aria-label="Комментарий">'+esc(d.comment)+'</textarea>',internal.includes(k))+'</div>'+deliveryAddressFields(d)+customDocumentFields(d)+
  (k==='order'?'<div class="bar"><label><input type="checkbox" data-key="reserve" '+(d.reserve?'checked':'')+'> Резерв всех товаров</label>'+((d.reserve||d.items.some(i=>Number(i.reserve_qty)>0))?btn('clear-reserve','Снять весь резерв'):'')+'<span class="muted">Резерв действует после сохранения проведённого заказа.</span></div>':'')+
  (k==='order'&&d.id?orderMarkControls(d):'')+
- (k==='shipment'&&d.id&&d.status!=='cancel'&&goods?'<div class="bar">'+btn('packing-open','Проверить комплектацию')+
+ (packingKinds.includes(k)&&d.id&&d.status!=='cancel'&&goods?'<div class="bar">'+btn('packing-open','Проверить комплектацию')+
    (d.packing_checked_at?'<span class="tag new">Комплектация проверена</span>':'')+'</div>':'')+
  (k==='invoice'?invoiceReqStatus(d):['order','shipment'].includes(k)?documentArtStatus(d):'')+(k==='shipment'?shipmentDetails(d)+transportDetails(d)+updDetails(d):'')+
  '<div class="tabs" role="tablist" aria-label="Документ">'+btn('detail',isPayment(k)?'Сумма оплаты':'Позиции','','data-detail="items" role="tab" aria-selected="'+(detail==='items')+'"')+

@@ -178,7 +178,7 @@ def present(c,d,full=False,reserve_totals=None):
    goods=stock_items(d['items'])
    r['waybill_review']=torg12.review(document_items(d,goods),parties,UNIT_CODES) if goods else []
    r['transport_review']=transport_print.review(document_items(d,goods)) if goods else []
-   r['packing_checked_at']=packing_check.checked(c,d)
+  if d['kind'] in packing_check.KINDS:r['packing_checked_at']=packing_check.checked(c,d)
   r['events']=[dict(x) for x in c.execute('select * from history where doc=? order by id desc',(d['id'],))]
   r['links']=[{k:x[k] for k in ('id','num','kind','status','total','parent','date','posted')} for x in linked(c,d)]
  return r
@@ -665,9 +665,11 @@ def main():
       stores={h['warehouse']}|{x['warehouse'] for x in rows}|{x['target'] for x in rows if x.get('target')}
       balances={w:balances_for(c,w,cached=(phys,(reserved,by_order))) for w in stores}
       byid={d['id']:d for d in rows}
+      checked=packing_check.current(c)
       for d in rows:
        d.update(paid=d['total'] if d['kind'] in PAYMENTS and d['posted'] and d['status']!='cancel' else 0,
                 shipped=d['total'] if d['kind'] in ('shipment','accept') and d['posted'] and d['status']!='cancel' else 0)
+       if d['kind'] in packing_check.KINDS:d['packing_checked_at']=checked.get(d['id'],'')
       for d in rows:
        if d['parent']:
         for k in ('paid','shipped'):byid[d['parent']][k]+=d[k]

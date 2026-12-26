@@ -1,4 +1,6 @@
-"""Verify counted shipment goods against a saved revision."""
+"""Verify counted sale goods against a saved revision."""
+
+KINDS=('order','shipment')
 
 SCHEMA="""create table if not exists packing_checks(
  doc integer primary key references docs(id) on delete cascade,
@@ -10,9 +12,13 @@ def checked(c,d):
     return row['checked_at'] if row else ''
 
 
+def current(c):
+    return dict(c.execute('select p.doc,p.checked_at from packing_checks p join docs d on d.id=p.doc and d.rev=p.rev'))
+
+
 def options(s,c,d):
-    if d['kind']!='shipment' or d['status']=='cancel':
-        raise s.Bad('Выберите действующую отгрузку.')
+    if d['kind'] not in KINDS or d['status']=='cancel':
+        raise s.Bad('Выберите действующий заказ или отгрузку.')
     rows={}
     for line in s.stock_items(d['items']):
         product=line['product']
@@ -25,14 +31,14 @@ def options(s,c,d):
         if code and code not in row['barcodes']:
             row['barcodes'].append(code)
     if not rows:
-        raise s.Bad('В отгрузке нет товаров для проверки.')
+        raise s.Bad('В документе нет товаров для проверки.')
     return dict(id=d['id'],rev=d['rev'],rows=list(rows.values()),checked_at=checked(c,d))
 
 
 def confirm(s,c,p):
     d=s.get(c,s.parse_id(p.get('id')))
     if type(p.get('rev')) is not int or p['rev']!=d['rev']:
-        raise s.Bad('Отгрузка изменилась. Откройте проверку заново.')
+        raise s.Bad('Документ изменился. Откройте проверку заново.')
     state=options(s,c,d)
     expected={str(row['product']):row['expected'] for row in state['rows']}
     counts=p.get('counts')
