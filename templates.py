@@ -15,13 +15,17 @@ SCHEMA="""create table if not exists templates(
  rev integer not null default 1, unique(kind,title));
 create table if not exists template_order(
  template integer primary key references templates(id), position integer not null);
+create table if not exists template_scope(
+ template integer primary key references templates(id),
+ scope text not null check(scope in ('goods','services')));
 create table if not exists template_history(
  template integer not null references templates(id), version integer not null, file blob not null,
  primary key(template,version));"""
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 TOKEN=re.compile(r'\{\{([^{}]+)\}\}')
 JXLS=re.compile(r'\$\{([^{}]+)\}')
-LOOP=re.compile(r'<jx:forEach\s+items="\$\{o\.positions\}"\s+var="position"\s*>')
+LOOP_COLLECTIONS={'o.positions':'all','formatter.getGoods(o)':'goods','formatter.getServices(o)':'services'}
+LOOP=re.compile(r'<jx:forEach\s+items="\$\{(o\.positions|formatter\.getGoods\(o\)|formatter\.getServices\(o\))\}"\s+var="position"\s*>')
 LOOP_END='</jx:forEach>'
 LINE=('№','Товар','Артикул','Ед','Количество','Цена','Скидка','Ставка','НДССтроки','Сумма')
 FIXED=('Номер','Дата','Документ','Организация','ИНН','КПП','Банк','БИК','РасчётныйСчёт','КоррСчёт','АдресОрганизации','Контрагент','ИННКонтрагента','КППКонтрагента','АдресКонтрагента','Склад','АдресДоставки','Комментарий','Основание','Договор','Итого','НДС','Прописью')
@@ -29,6 +33,7 @@ FIXED+=('Грузоотправитель','Грузополучатель','П�
         'Бухгалтер','Отпустил','Принял','Получил','Срок','ВторойСклад','Назначение',
         'ВходящийНомер','Проект','Канал','БезНДС','РежимНДС','Позиций','ПроверкаРеквизитов')
 FIXED+=('ИтогоТекст','НалогТекст','ВремяПечати','ВсегоКоличество')
+SELECTION_FIELDS=('ПозицийОтобранных','ИтогоОтобранных','БезНДСОтобранных','НДСОтобранных','ПрописьюОтобранных')
 SHIPPING_TOKENS={'ДоверенностьНомер':'authority_no','ДоверенностьДата':'authority_date',
                  'ДоверенностьКем':'authority_issuer','ДоверенностьКому':'authority_to',
                  'ОснованиеНомер':'basis_no','ОснованиеДата':'basis_date',
@@ -59,14 +64,15 @@ def example(base,kind=None):
     row(35,[('A','Поставщик ___________________',0,'E'),('F','Покупатель ___________________',0,'J')])
     return styled_workbook(rows,merges,(6,8,7,10,12,8,10,13,12,15),6,'Макет',base)
 
-def jxls_example(base,kind,block=False):
+def jxls_example(base,kind,block=False,scope='all'):
     rows,merges,row=sheet_builder()
     row(32,[('A','Документ № ${o.name}',2,'J')])
     row(26,[('A','Статус',1,'C'),('D','${o.state.name}',0,'J')])
     row(26,[('A','Комментарий',1,'C'),('D','${o.description}',0,'J')])
     if kind not in ('payment','outgoing'):
         row(26,([('A','№',3,None)] if block else [])+[('B','Наименование',3,'D'),('E','Кол-во',3,None),('F','Цена',3,'G'),('H','Сумма',3,'I')])
-        row(30,[('A','<jx:forEach items="${o.positions}" var="position">'+('{{№}}' if block else ''),4 if block else 0,None),
+        collection=next(key for key,value in LOOP_COLLECTIONS.items() if value==scope)
+        row(30,[('A','<jx:forEach items="${'+collection+'}" var="position">'+('{{№}}' if block else ''),4 if block else 0,None),
                 ('B','${position.good.name}',5,'D'),('E','${position.quantity}',7,None),
                 ('F','${position.basePrice.sumInCurrency / 100}',6,'G'),
                 ('H','${formatter.round(position.price.sumInCurrency * position.quantity) / 100.0}',6,'I'),
@@ -77,6 +83,10 @@ def jxls_example(base,kind,block=False):
             merges.append('<mergeCell ref="A5:A6"/>')
     row(26,[('A','Всего по документу, ₽',9,'I'),('J','${o.sum.sum / 100}',8,None)])
     row(25,[('A','${formatter.printAmount(formatter.getCurrency(o), o.sum.sumInCurrency)}',1,'J')])
+    if scope!='all':
+        row(26,[('A','Итого за '+('товары' if scope=='goods' else 'услуги')+', ₽',9,'I'),
+                ('J','{{ИтогоОтобранных}}',8,None)])
+        row(25,[('A','Прописью: {{ПрописьюОтобранных}}',1,'J')])
     return styled_workbook(rows,merges,(5,14,12,12,12,12,12,12,12,15),4 if kind not in ('payment','outgoing') else 1,'Макет',base)
 
 
@@ -167,7 +177,7 @@ def parse(raw,schema=None,profile=None):
         allowed=schema['fixed']+lines
     else:
         lines=LINE+WAYBILL_LINES
-        allowed=FIXED+WAYBILL_FIELDS+lines
+        allowed=FIXED+SELECTION_FIELDS+WAYBILL_FIELDS+lines
         if profile:
             lines+=profile["line"]
             allowed+=profile["fixed"]+profile["line"]
@@ -215,7 +225,7 @@ def parse(raw,schema=None,profile=None):
             if first!=last:vertical.append((m[1],first,m[3],last))
             merges[anchor]=m[3] if first==last and m[1]!=m[3] else None
             end=max(end,column_number(m[3]))
-        rows={};repeat=set();found=False;starts=[];ends=[];pictures=[]
+        rows={};repeat=set();found=False;starts=[];ends=[];pictures=[];scope='all'
         for row in sheet.iter(NS+'row'):
             n=int(row.get('r'))
             require(1<=n<=400 and n not in rows)
@@ -241,11 +251,13 @@ def parse(raw,schema=None,profile=None):
                     v=Decimal(v);require(v.is_finite())
                 if isinstance(v,str):
                     require(len(v)<=6000)
-                    if LOOP.search(v) or LOOP_END in v:
+                    collections=LOOP.findall(v)
+                    if collections or LOOP_END in v:
                         require(profile and not schema,'Цикл JXLS допустим только в поддерживаемом макете документа.')
-                        starts.extend([n]*len(LOOP.findall(v)));ends.extend([n]*v.count(LOOP_END))
+                        if collections:scope=LOOP_COLLECTIONS[collections[0]]
+                        starts.extend([n]*len(collections));ends.extend([n]*v.count(LOOP_END))
                         v=LOOP.sub('',v).replace(LOOP_END,'')
-                    require('<jx:' not in v and '</jx:' not in v,'Поддерживается только один цикл по o.positions с переменной position.')
+                    require('<jx:' not in v and '</jx:' not in v,'Выберите один поддерживаемый цикл с переменной position.')
                     def canonical(match):
                         key=(profile or {}).get('aliases',{}).get(template_tags.normalize(match[1]))
                         require(key is not None,'Неподдерживаемая формула «'+match[1][:100]+'». Проверьте словарь.')
@@ -325,24 +337,32 @@ def parse(raw,schema=None,profile=None):
                     require(not block or not block[0]<=n<block[1],
                             'Разрыв страницы внутри повторяемого блока не поддерживается.')
                     cuts.add(n)
-        return rows,block,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts)),tuple(pictures)
+        return rows,block,widths[:end],landscape,ET.tostring(styles,encoding='utf-8',xml_declaration=True),vertical,titles,margins,tuple(sorted(cuts)),tuple(pictures),scope
 
 def upload(s,c,p,kind):
     try:
         raw=b64decode(p.get('file',''),validate=True)
         if len(raw)>700000:raise ValueError('Размер шаблона превышает 700 КБ.')
         if raw.startswith(legacy_xls.SIGNATURE):raw=legacy_xls.normalize(raw)
-        source,repeat,*_=parse(raw,s.journal_print.SCHEMAS.get(kind),template_tags.profile(c,kind) if kind in s.TITLES else None)
-        if kind!='shipment' and waybill_keys(source):raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
-        if repeat and kind in s.PAYMENTS:raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
+        scope=validate_layout(s,c,kind,raw)
     except ValueError as ex:raise s.Bad(str(ex) or 'Проверьте формат XLS/XLSX.')
     except Exception:raise s.Bad('Не удалось разобрать файл Excel. Скачайте пример и проверьте структуру.')
-    return raw
+    return raw,scope
+
+def validate_layout(s,c,kind,raw):
+    profile=template_tags.profile(c,kind) if kind in s.TITLES else None
+    parsed=parse(raw,s.journal_print.SCHEMAS.get(kind),profile)
+    if kind!='shipment' and waybill_keys(parsed[0]):
+        raise ValueError('Этот макет использует поля ТОРГ-12. Выберите отгрузку.')
+    if parsed[1] and kind in s.PAYMENTS:
+        raise ValueError('В платеже нет товарных позиций. Скачайте основу для платежа.')
+    return parsed[-1]
 
 def listing(c):
-    return [dict(t) for t in c.execute('''select id,title,kind,rev,active,
+    return [dict(t) for t in c.execute('''select id,title,kind,rev,active,coalesce(scope,'all') as scope,
         1+(select count(*) from template_history where template=templates.id) as version
-        from templates left join template_order on template=templates.id
+        from templates left join template_order on template_order.template=templates.id
+        left join template_scope on template_scope.template=templates.id
         order by position,id desc''')]
 
 def reorder(s,c,p):
@@ -363,6 +383,12 @@ def previous(s,c,ident,version):
     if not row:raise s.Bad('Нет такой сохранённой версии.')
     return row['file']
 
+def save_scope(c,ident,scope):
+    if scope=='all':
+        c.execute('delete from template_scope where template=?',(ident,))
+    else:
+        c.execute('insert or replace into template_scope values(?,?)',(ident,scope))
+
 def save(s,c,p):
     if p.get('action')=='reorder':return reorder(s,c,p)
     if p.get('id'):
@@ -373,19 +399,24 @@ def save(s,c,p):
         if action=='toggle':
             c.execute('update templates set active=1-active,rev=rev+1 where id=?',(ident,))
             return {'ok':True}
-        if action=='restore':raw=previous(s,c,ident,s.parse_id(p.get('version')))
-        elif action=='replace':raw=upload(s,c,p,t['kind'])
+        if action=='restore':
+            raw=previous(s,c,ident,s.parse_id(p.get('version')))
+            scope=validate_layout(s,c,t['kind'],raw)
+        elif action=='replace':raw,scope=upload(s,c,p,t['kind'])
         else:raise s.Bad('Неизвестное действие с макетом.')
         if raw==t['file']:raise s.Bad('Эта версия уже используется.')
         version=c.execute('select count(*)+1 from template_history where template=?',(ident,)).fetchone()[0]
         c.execute('insert into template_history values(?,?,?)',(ident,version,t['file']))
         c.execute('update templates set file=?,rev=rev+1 where id=?',(raw,ident))
+        save_scope(c,ident,scope)
         return {'id':ident,'version':version+1}
     kind=s.txt(p,'kind');title=s.txt(p,'title',80)
     if (kind not in s.TITLES and kind not in s.journal_print.SCHEMAS) or not title:raise s.Bad('Заполните название и вид документа.')
-    raw=upload(s,c,p,kind)
+    raw,scope=upload(s,c,p,kind)
     if c.execute('select 1 from templates where kind=? and title=?',(kind,title)).fetchone():raise s.Bad('Выберите другое название для новой версии.')
-    return dict(id=c.execute('insert into templates(kind,title,file) values(?,?,?)',(kind,title,raw)).lastrowid)
+    ident=c.execute('insert into templates(kind,title,file) values(?,?,?)',(kind,title,raw)).lastrowid
+    save_scope(c,ident,scope)
+    return dict(id=ident)
 
 def parties(s,c,d):
     snap=d.get('invoice_snapshot') or d.get('shipment_snapshot') or d.get('order_snapshot')
@@ -438,6 +469,10 @@ def waybill_keys(source):
     return any(key in WAYBILL_FIELDS+WAYBILL_LINES for _,cells in source.values()
                for _,v,_,_ in cells if isinstance(v,str) for key in TOKEN.findall(v))
 
+def select_items(items,scope):
+    if scope=='all':return items
+    return [x for x in items if (x.get('item_type')=='service')==(scope=='services')]
+
 def render(s,c,d,ident=None,*,raw=None):
     if d['kind'] in ('shipment','return') and (not d['posted'] or d['status']=='cancel'):
         raise s.Bad('Сначала проведите документ.')
@@ -447,13 +482,22 @@ def render(s,c,d,ident=None,*,raw=None):
         raw=t['file']
     parsed=parse(raw,profile=template_tags.profile(c,d["kind"]))
     source,repeat=parsed[:2]
+    pictures,scope=parsed[-2:]
+    items=select_items(d['items'],scope)
+    if scope!='all' and not items:
+        raise s.Bad('В документе нет '+('услуг' if scope=='services' else 'товаров')+' для этого макета.')
     f,org=fields(s,c,d)
     snap=parties(s,c,d)
     _,tax,_=printable_totals(d,org)
     f.update(template_tags.extra_values(s,c,d,snap,tax))
     detailed=waybill_keys(source)
     if detailed:f.update(torg12.form_values(d,parties(s,c,d)))
-    items=d['items']
+    selection=s.document_items(d,items)
+    net,selected_tax,_=printable_totals(selection,org)
+    f.update(zip(SELECTION_FIELDS,(len(items),Decimal(selection['total'])/100,
+                '' if net is None else Decimal(net)/100,
+                '' if selected_tax is None else Decimal(selected_tax)/100,
+                amount_in_words(selection['total']))))
     if repeat and any('{{Ячейка}}' in str(v) for n in range(repeat[0],repeat[1]+1)
                       for _,v,_,_ in source.get(n,(15,[]))[1]):
         def slot_key(item):
@@ -477,12 +521,12 @@ def render(s,c,d,ident=None,*,raw=None):
             _,detail=torg12.item_row(i,d,x,org,s.UNIT_CODES)
             values.update(zip(WAYBILL_LINES,(detail[j][1] for j in (1,4,10))))
         return values
-    art=invoice_art.load_selected(s,c,d,{invoice_art.TAGS[k][0] for _,_,k in parsed[-1]}) if parsed[-1] else {}
+    art=invoice_art.load_selected(s,c,d,{invoice_art.TAGS[k][0] for _,_,k in pictures}) if pictures else {}
     return fill(s,parsed,f,items,item_fields,artwork=art)
 
 def fill(s,parsed,f,items,item_fields,title='Документ',line_height=None,artwork=None):
     """Expand a bounded row block, retaining source order and per-item merges."""
-    source,repeat,widths,landscape,styles,vertical,titles,margins,cuts,pictures=parsed
+    source,repeat,widths,landscape,styles,vertical,titles,margins,cuts,pictures,_=parsed
     picture_cells={(n,col):key for n,col,key in pictures};images=[];artwork=artwork or {}
     items=list(items)
     first,last=repeat if repeat else (0,0)

@@ -1287,7 +1287,11 @@ function tagDictionary(info){
  return '<details class="info"><summary>Формулы ${…} для шаблонов Excel ('+(data.fixed.length+data.line.length+(data.images?.length||0))+')</summary>'+
  '<p>Поддерживаемые формулы из открытой справки МойСклад. Вставляйте как текст ячейки, без знака =. Для дат задайте формат ячейки «Дата» в Excel.</p>'+
  tagList(rows(data.fixed))+
- (data.line.length?'<p>Одна строка повторяется автоматически. Для блока до 20 строк используйте маркеры '+tagCode('<jx:forEach items="${o.positions}" var="position">')+' и '+tagCode('</jx:forEach>')+'. Для блока маркеры размещаются в первой и последней строках с полями позиции либо в соседних пустых строках.</p>'+tagList(rows(data.line)):'')+
+ (data.line.length?'<p>Одна строка повторяется автоматически. Явный цикл поддерживает до 20 строк на позицию. Разместите маркеры на границах блока или в соседних пустых строках.</p>'+
+ tagList([['Все позиции',tagCode('<jx:forEach items="${o.positions}" var="position">')],
+          ['Только товары',tagCode('<jx:forEach items="${formatter.getGoods(o)}" var="position">')],
+          ['Только услуги',tagCode('<jx:forEach items="${formatter.getServices(o)}" var="position">')],
+          ['Конец цикла',tagCode('</jx:forEach>')]])+tagList(rows(data.line)):'')+
  (data.images?.length?'<p>Изображения организации в отдельной ячейке или горизонтальном объединении вне цикла. Неиспользуемые формулы удалите. При отсутствии сохранённой версии печать будет остановлена.</p>'+tagList(data.images.map(x=>[esc(x.label),tagCode(x.tag)+' '+tagCode(x.native)])):'')+
  '<p>Произвольные выражения и вложенные циклы не поддерживаются. XLS распознаётся как статический макет с разрешёнными тегами; формулы Excel выполнять нельзя.</p></details>'+
  '<details class="info" open><summary>Собственные теги ('+data.custom.length+')</summary>'+
@@ -1304,20 +1308,25 @@ function layouts(){
  const journal=info.journals?.[layoutKind];
  const kinds={...db.titles,...Object.fromEntries(Object.entries(info.journals||{}).map(([k,v])=>[k,v.title]))};
  const tokens=a=>a.map(x=>'<code>{{'+esc(x)+'}}</code>').join(' ');
+ const hasPositions=!journal&&!isPayment(layoutKind);
  const packetSetup=presetKinds.includes(layoutKind)?btn('packet-presets','Настроить комплекты…','','data-kind="'+layoutKind+'"'):'';
  return '<div class="bar"><h1>Печатные формы</h1>'+(journalOrigin?btn('journal-return','Вернуться к списку'):layoutOrigin?btn('layout-return','Вернуться к документу'):'')+'</div>'+
  packetSetup+ '<form class="filters" id="layout-form"><label>Вид документа<select name="kind">'+opt(Object.entries(kinds),layoutKind)+'</select></label>'+
  '<a id="layout-basis" class="btn" href="/api/layout-example/'+layoutKind+'" download>Скачать основу</a>'+(!journal?'<a class="btn" href="/api/layout-example-ms/'+layoutKind+'" download>Основа с формулами ${…}</a>':'')+
  (!journal&&!isPayment(layoutKind)?'<a class="btn" href="/api/layout-example-block/'+layoutKind+'" download>Основа с блоком строк</a>':'')+
+ (hasPositions?'<a class="btn" href="/api/layout-example-filter/'+layoutKind+'/goods" download>Основа только для товаров</a><a class="btn" href="/api/layout-example-filter/'+layoutKind+'/services" download>Основа только для услуг</a>':'')+
  (info.tags?.[layoutKind]?.images?.length?'<a class="btn" href="/api/layout-example-art/'+layoutKind+'" download>Основа с изображениями</a>':'')+
  (layoutKind==='shipment'?'<a class="btn" href="/api/layout-example/picking" download>Основа сборочного листа</a><a class="btn" href="/api/layout-example/torg12" download>Основа ТОРГ-12</a><a class="btn" href="/api/layout-example/acceptance" download>Основа акта</a><a class="btn" href="/api/layout-example/goods-receipt" download>Основа товарного чека</a><a class="btn" href="/api/layout-example/transport-draft" download>Основа проекта ТН</a>':'')+
  '<label>Название<input name="title" maxlength="80" required></label><label>Макет Excel<input type="file" name="file" required accept=".xls,.xlsx"></label><button class="primary">Загрузить шаблон</button></form>'+
  '<p class="muted">'+(info.legacyXls?'XLS (Excel 97–2003) при загрузке преобразуется в XLSX. Скачивание и версии используют преобразованную копию.':'Для XLS на сервере установите зависимости из requirements-xls.txt. XLSX работает без дополнительных пакетов.')+'</p>'+
  '<details class="info" open><summary>Словарь полей</summary><p>Один лист до 64 столбцов (A–BL) и 400 строк, файл до 700 КБ. Объединения по вертикали допустимы внутри блока, но не через его границу. Формулы Excel со знаком =, внешние ссылки, макросы и встроенные рисунки из исходной книги не поддерживаются.</p><div class="tags">'+tokens(journal?journal.fixed:info.fixed)+'</div>'+(journal?
  '<p>Все поля «Строка» разместите в одной строке. Она повторится для каждого выбранного документа в порядке списка. Итоги считаются по всей выборке.</p><div class="tags">'+tokens(journal.line)+'</div>':isPayment(layoutKind)?'<p>Платёж не содержит товарных позиций.</p>':'<p>Для каждой позиции повторяется одна строка либо блок с явными маркерами цикла.</p><div class="tags">'+tokens(info.line)+'</div>'+(layoutKind==='shipment'?'<p>Дополнительные поля ТОРГ-12</p><div class="tags">'+tokens(info.waybill||[])+'</div><p>Поля подготовки транспортной накладной ЭСКА</p><div class="tags">'+tokens(info.transport||[])+'</div>':''))+'</details>'+tagDictionary(info)+
- simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind]),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
+ (hasPositions?'<details class="info"><summary>Итоги по отобранным позициям</summary><p>Обычные поля итогов содержат суммы всего документа. Эти теги считают только позиции, попавшие в цикл.</p><div class="tags">'+tokens(info.selectionFields||[])+'</div></details>':'')+
+ simpleTable(['Вид документа','Наименование','Макет Excel','Видимость в меню печати'],info.templates.filter(t=>t.kind===layoutKind).map((t,i,list)=>[esc(kinds[t.kind])+({goods:' · Только товары',services:' · Только услуги'}[t.scope]||''),layoutPosition(t,i,list)||esc(t.title),versionLinks(t),btn('layout-toggle',t.active?'Скрыть':'Показать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')]));
 }
-const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind).map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'?rev='+d.rev+'&layoutRev='+t.rev+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
+const customPrint=d=>(db.layoutInfo?.templates||[]).filter(t=>t.active&&t.kind===d.kind&&
+ (t.scope==='goods'?hasGoods(d):t.scope==='services'?d.items.some(serviceLine):true))
+ .map(t=>'<a class="btn" href="/api/docs/'+d.id+'/layout-'+t.id+'?rev='+d.rev+'&layoutRev='+t.rev+'" download data-saved-export>'+esc(t.title)+' · Excel</a>'+btn('print-layout',esc(t.title)+' · Печать','','data-id="'+t.id+'" data-rev="'+t.rev+'"')).join('');
 async function uploadLayout(form){
  const obj=Object.fromEntries(new FormData(form));
  if(form.classList.contains('replace-layout'))Object.assign(obj,{action:'replace',id:form.dataset.id,rev:form.dataset.rev});

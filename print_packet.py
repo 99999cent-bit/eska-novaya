@@ -57,7 +57,7 @@ def options(s,c,source):
         if d['id'] in deals:
             forms.append(dict(form='contract',title='Договор № '+deals[d['id']]['number'],version=version))
         for t in layouts:
-            if t['kind']==kind:
+            if t['kind']==kind and (t['scope']=='all' or templates.select_items(d['items'],t['scope'])):
                 forms.append(dict(form='layout-'+str(t['id']),title=t['title'],version=version+[t['rev']]))
         result.append(dict(id=d['id'],kind=kind,num=d['num'],date=d['date'],forms=forms))
     return result
