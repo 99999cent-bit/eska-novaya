@@ -98,10 +98,60 @@ def run(folder):
             expect(page.locator('#toast')).to_contain_text('обновлено 1')
             expect(page.locator('#main')).to_contain_text('Кабель HDMI')
             assert not page.locator('#importbox').is_visible()
+            check_addresses(folder,api,upload,page,first['id'])
             browser.close()
         print('PASS: XLSX/CSV preview, mapping, duplicate policy, atomic rollback, update-only, catalog and client export/import, browser workflow.')
     finally:
         process.terminate();process.wait()
+
+
+def check_addresses(folder,api,upload,page,client):
+    source=folder/'named-addresses.csv'
+    header='Код контрагента;Название адреса;Полный адрес;Индекс;Город;По умолчанию\n'
+    source.write_text(header+'P-1;Пункт;=Учебный адрес;001234;Учебный город;Да\n'
+                      'P-1;Склад;;001235;Демо город;Нет\n'
+                      'P-2;Пункт;Другой адрес;;;Да\n',encoding='utf-8')
+    page.get_by_role('button',name='CRM',exact=True).click()
+    page.get_by_role('button',name='Импорт адресов',exact=True).click()
+    page.locator('#import-upload input[type=file]').set_input_files(source)
+    page.get_by_role('button',name='Продолжить',exact=True).click()
+    expect(page.locator('#importbox tbody tr')).to_have_count(3)
+    page.get_by_role('button',name='Выполнить импорт',exact=True).click()
+    expect(page.locator('#toast')).to_contain_text('создано 3')
+    before=api('data')['deliveryBooks']
+    assert before[str(client)]['rows'][0]['delivery_address']['postal_code']=='001234'
+    example=load_workbook(io.BytesIO(api('import-example/addresses'))).active
+    assert 'Название адреса' in next(example.values)
+    workbook=load_workbook(io.BytesIO(api('export/addresses')))
+    formula_lookalike=next(cell for row in workbook.active for cell in row if cell.value=='=Учебный адрес')
+    assert formula_lookalike.data_type=='s'
+    exported=folder/'roundtrip.xlsx';workbook.save(exported)
+
+    def apply(path,**options):
+        preview=upload(path,'addresses')
+        data=dict(token=preview['token'],name=path.name,mapping=preview['mapping'],match='auto',
+                  duplicates='reject',update_only=False)
+        return api('import-apply',data|options)
+
+    assert apply(exported)['updated']==3
+    after=api('data')['deliveryBooks']
+    assert {k:v['rows'] for k,v in before.items()}=={k:v['rows'] for k,v in after.items()}
+    source.write_text(header+'P-1;Склад;Обновление;;;Да\nP-2;Пункт;;;;Нет\n',encoding='utf-8')
+    try:apply(source)
+    except HTTPError as ex:assert ex.code==400
+    else:raise AssertionError('The invalid address batch was accepted')
+    assert api('data')['deliveryBooks']==after
+    source.write_text('Контрагент;Название адреса;Комментарий к доставке;По умолчанию\n'
+                      'ооо первый новый;Склад;Новый комментарий;Да\n'
+                      'ооо первый новый;Склад;Повтор;Да\n'
+                      'ооо первый новый;Новый;Пропустить;Нет\n',encoding='utf-8')
+    assert apply(source,match='client_name',duplicates='first',update_only=True)=={
+        'created':0,'updated':1,'skipped':2,'errors':0}
+    entries=api('data')['deliveryBooks'][str(client)]['rows']
+    assert len(entries)==2 and not entries[0]['default'] and entries[1]['default']
+    assert entries[1]['address_note']=='Новый комментарий' and entries[1]['delivery_address']['postal_code']=='001235'
+    print('PASS: address import UI, XLSX round trip, textual postal codes, default reassignment, duplicates and multi-client rollback.')
+
 
 if __name__=='__main__':
     if len(sys.argv)>1:run(Path(sys.argv[1]).resolve())

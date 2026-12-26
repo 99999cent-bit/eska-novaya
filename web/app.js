@@ -1357,7 +1357,8 @@ function directory(){
  const show=make&&!isStock?'<form class="formbox" id="directory">'+(rec.id?'<input type="hidden" name="id" value="'+rec.id+'">':'')+'<label>Наименование <input name="name" required value="'+esc(rec.name||'')+'"></label>'+
  (isCat?'<input type="hidden" name="item_type" value="'+(make==='service'?'service':'product')+'"><label>Артикул <input name="sku"></label><label>Штрихкод <input name="barcode" maxlength="100"></label><label>Единица <input name="unit" value="'+(make==='service'?'усл.':'шт')+'"></label><label>Цена продажи, ₽ <input name="price" type="number" min="0" step="0.01" value="0"></label>':'<label>Адрес доставки <input name="address" value="'+esc(rec.address||'')+'"></label>'+reqFields(companyReq.slice(0,3),rec))+
  '<div class="bar"><button class="primary">Сохранить</button>'+btn('dir-cancel','Отмена')+'</div></form>':'';
- return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+(isCat?btn('dir-add','+ Услуга','','data-item-type="service"'):'')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick)+'</div>'+show+
+ return '<div class="bar"><h1>'+(isStock?'Остатки':isCat?'Товары и услуги':'Контрагенты')+'</h1>'+(isStock?'':btn('dir-add',isCat?'+ Товар':'+ Контрагент','primary')+(isCat?btn('dir-add','+ Услуга','','data-item-type="service"'):'')+btn('import-open','Импорт','','data-kind="'+section+'"')+'<a class="btn" href="/api/export/'+section+'" download>Экспорт Excel</a>'+pick+(!isCat&&db.deliveryAddressFields?btn('import-open','Импорт адресов','','data-kind="addresses"')+
+  '<a class="btn" href="/api/export/addresses" download>Экспорт адресов</a>':''))+'</div>'+show+
  '<div class="scroll"><table class="journal"><thead><tr><th>Наименование</th>'+(isCat?(db.layoutInfo?'<th><input type="checkbox" id="catalog-label-all" aria-label="Выбрать все товары" '+(list.length&&list.every(x=>catalogLabels.has(x.id))?'checked':'')+'></th>':'')+'<th>Артикул</th><th>Единица</th><th class="money">Цена, ₽</th><th class="money">Остаток</th>'+(isStock?'<th class="money">Резерв</th><th class="money">Доступно</th>':''):'<th>Адрес доставки</th><th>ИНН</th><th>Действие</th>')+'</tr></thead><tbody>'+
  list.map(x=>'<tr><td>'+esc(x.name)+(isService(x)?' <small class="muted">Услуга</small>':'')+'</td>'+(isCat?(db.layoutInfo?'<td><input type="checkbox" data-label-product="'+x.id+'" aria-label="Выбрать товар '+esc(x.name)+'" '+(catalogLabels.has(x.id)?'checked':'')+'></td>':'')+'<td>'+esc(x.sku)+'</td><td>'+esc(x.unit)+'</td><td class="money">'+money(x.price)+'</td><td class="money">'+(isService(x)?'—':qty(x.on_hand))+'</td>'+(isStock?'<td class="money">'+qty(x.reserved)+'</td><td class="money">'+qty(x.available)+'</td>':''):'<td>'+esc(x.address)+'</td><td>'+esc(x.inn||'—')+'</td><td>'+btn('dir-edit','Реквизиты','','data-id="'+x.id+'"')+(db.deliveryAddressFields?btn('address-book-open','Адреса','','data-id="'+x.id+'"'):'')+'</td>')+'</tr>').join('')+'</tbody></table>'+
  (list.length?'':'<p class="empty">Справочник пока пуст.</p>')+'</div>';
@@ -1366,7 +1367,7 @@ function directory(){
 const importBox=document.createElement('dialog');importBox.id='importbox';document.body.append(importBox);
 let importState=null;
 function openImport(kind){
- const title=kind==='catalog'?'товаров':'контрагентов';
+ const title={catalog:'товаров',clients:'контрагентов',addresses:'адресов доставки'}[kind];
  importBox.innerHTML='<form id="import-upload"><h2>Импорт '+title+' из Excel или CSV</h2><input type="hidden" name="kind" value="'+kind+'">'+
  '<p class="info">Сначала загрузите 5–10 тестовых строк и проверьте предпросмотр. Импорт выполняется одной операцией. При ошибке изменения не сохраняются.</p>'+
  '<label>Файл <input name="file" type="file" accept=".xlsx,.csv" required></label><p><a href="/api/import-example/'+kind+'" download>Скачать пример Excel</a></p>'+
@@ -1376,13 +1377,15 @@ function openImport(kind){
 const importFieldOptions=(fields,selected)=>'<option value="">Не загружать</option>'+fields.map(([key,title])=>'<option value="'+esc(key)+'" '+(key===selected?'selected':'')+'>'+esc(title)+'</option>').join('');
 function importPreview(data,name){
  importState={...data,name};
- const matchNames={auto:'Автоматически',code:'По коду',name:'По наименованию',external_code:'По внешнему коду',barcode:'По штрихкоду',sku:'По артикулу',inn:'По ИНН'};
+ const matchNames={auto:'Автоматически',code:'По коду',name:'По наименованию',external_code:'По внешнему коду',barcode:'По штрихкоду',sku:'По артикулу',inn:'По ИНН',
+  client_code:'По коду контрагента',client_name:'По имени контрагента'};
  const mappings=data.headers.map((header,index)=>{
   const selected=Object.entries(data.mapping).find(([,at])=>at===index)?.[0]||'';
   return '<label>'+esc(header||'Колонка '+(index+1))+'<select data-column="'+index+'">'+importFieldOptions(data.fields,selected)+'</select></label>';
  }).join('');
  const preview='<div class="scroll"><table class="journal"><thead><tr>'+data.headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+data.sample.map(row=>'<tr>'+data.headers.map((_,i)=>'<td>'+esc(row[i]||'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  importBox.innerHTML='<form id="import-apply"><h2>Предпросмотр импорта</h2><p>Строк данных: <b>'+data.rows+'</b>. Сопоставьте колонки и выберите способ поиска существующих записей.</p>'+
+ (data.kind==='addresses'?'<p>Адрес обновляется по названию у найденного контрагента. Адреса, отсутствующие в файле, сохраняются.</p>':'')+
  '<div class="import-map">'+mappings+'</div><div class="pair"><label>Искать существующие записи<select name="match">'+data.match.map(x=>'<option value="'+x+'">'+esc(matchNames[x]||x)+'</option>').join('')+'</select></label>'+
  '<label>Повторы в загружаемом файле<select name="duplicates"><option value="reject">Остановить импорт</option><option value="first">Оставить первую строку</option><option value="last">Оставить последнюю строку</option></select></label></div>'+
  '<label><input type="checkbox" name="update_only"> Обновить только существующие записи и не создавать новые</label>'+preview+

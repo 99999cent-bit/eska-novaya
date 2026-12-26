@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO, StringIO
 from xml.etree import ElementTree as ET
 import json, re, secrets, zipfile
+import delivery_address
 
 SCHEMA="""
 create table if not exists import_batches(
@@ -33,10 +34,18 @@ FIELDS={
   ('address','Адрес',('адрес','адрес доставки')),
   ('legal_address','Юридический адрес',('юридический адрес','юр. адрес')),
   ('phone','Телефон',('телефон','мобильный телефон')),
-  ('email','Email',('email','e-mail','электронная почта')))
+  ('email','Email',('email','e-mail','электронная почта'))),
+ 'addresses':(
+  ('client_code','Код контрагента',('код контрагента',)),
+  ('client_name','Контрагент',('контрагент','имя контрагента')),
+  ('name','Название адреса',('название адреса',)),
+  ('address','Полный адрес',('полный адрес','адрес доставки')),
+  ('address_note','Комментарий к доставке',('комментарий к доставке',)),
+  ('default','По умолчанию',('по умолчанию',)))+
+  tuple((key,label,(label.casefold(),)) for key,label,_,_ in delivery_address.FIELDS)
 }
 MATCH={'catalog':('auto','code','name','external_code','barcode','sku'),
-       'clients':('auto','code','name','inn')}
+       'clients':('auto','code','name','inn'),'addresses':('auto','client_code','client_name')}
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 
 def ensure_schema(c):
@@ -128,6 +137,10 @@ def _mapping(kind,headers):
 def example(s,kind):
     if kind not in FIELDS:raise s.Bad('Неизвестный вид справочника.')
     headers=[x[1] for x in FIELDS[kind]]
+    if kind=='addresses':
+        sample=dict(client_code='К-00001',client_name='Демо покупатель',name='Пункт выдачи',
+                    default='Да',postal_code='001234',city='Учебный город',street='Учебная улица')
+        return s.workbook([headers,[sample.get(key,'') for key,_,_ in FIELDS[kind]]])
     values=(['Бумага A4','A4-001','00001','EXT-001','4600000000000','уп','450.00','Канцелярия','Демонстрационная строка','Товар']
             if kind=='catalog' else ['ООО «Демо»','К-00001','0000000000','000000000','Тестовый адрес','Тестовый юридический адрес','+7 000 000-00-00','demo@example.invalid'])
     return s.workbook([headers,values])
@@ -142,6 +155,16 @@ def export(s,c,kind):
         rows=[]
         for x in c.execute('select id from clients order by name,id'):
             r=s.client_record(c,x[0]);rows.append([r.get(k,'') for k,_,_ in FIELDS[kind]])
+    elif kind=='addresses':
+        headers=[x[1] for x in FIELDS[kind]]
+        books=delivery_address.books(c)
+        rows=[]
+        for client in c.execute('select id,name,code from clients order by name,id'):
+            for entry in books.get(client['id'],{}).get('rows',[]):
+                record=dict(entry,client_code=client['code'],client_name=client['name'],
+                            address=entry['address_text'],default='Да' if entry['default'] else 'Нет')
+                record.update(entry.get('delivery_address',{}))
+                rows.append([record.get(key,'') for key,_,_ in FIELDS[kind]])
     else:raise s.Bad('Неизвестный вид справочника.')
     return s.workbook([headers,*rows])
 
@@ -166,6 +189,70 @@ def _number(s,value):
         return int((n*100).quantize(1,rounding=ROUND_HALF_UP))
     except (InvalidOperation,ValueError):raise s.Bad('Цена должна быть неотрицательным числом.')
 
+def apply_addresses(s,c,rows,clean,match,duplicates,update_only):
+    clients={'client_code':{},'client_name':{}}
+    for client in c.execute('select id,name,code from clients'):
+        for key,column in (('client_code','code'),('client_name','name')):
+            value=client[column].strip().casefold()
+            if value:clients[key].setdefault(value,[]).append(client['id'])
+    selected={}
+    skipped=0
+    for number,row in enumerate(rows,2):
+        mapped={key:row[index] for key,index in clean.items()}
+        key=('client_code' if mapped.get('client_code') else 'client_name') if match=='auto' else match
+        ids=clients[key].get(mapped.get(key,'').casefold(),[])
+        name=mapped['name']
+        if len(ids)!=1 or not name:
+            raise s.Bad(f'Строка {number}. Укажите существующего однозначного контрагента и название адреса.')
+        ident=(ids[0],name.casefold())
+        if ident in selected:
+            if duplicates=='reject':raise s.Bad(f'Строка {number}. Адрес этого контрагента повторяется.')
+            skipped+=1
+            if duplicates=='first':continue
+        selected[ident]=(number,mapped)
+    books=delivery_address.books(c)
+    edited={}
+    defaults={}
+    created=updated=0
+    for (client,key),(number,mapped) in selected.items():
+        existing=books.get(client,{'rev':0,'rows':[]})
+        book=edited.get(client)
+        if book is None:
+            book={r['name'].casefold():dict(r,address=r['address_text']) for r in existing['rows']}
+        current=book.get(key)
+        if not current and update_only:
+            skipped+=1
+            continue
+        row=dict(current or {'default':False})
+        row.update({field:mapped[field] for field in ('name','address','address_note') if field in mapped})
+        row['delivery_address']=dict(row.get('delivery_address',{}))|{
+            field:mapped[field] for field,_,_,_ in delivery_address.FIELDS if field in mapped}
+        flag=mapped.get('default','').casefold()
+        if flag not in ('','да','нет','1','0','true','false'):
+            raise s.Bad(f'Строка {number}. В колонке «По умолчанию» укажите «Да» или «Нет».')
+        if flag:
+            row['default']=flag in ('да','1','true')
+            if row['default']:
+                if client in defaults:raise s.Bad(f'Строка {number}. У контрагента два основных адреса.')
+                defaults[client]=key
+        book[key]=row
+        edited[client]=book
+        if current:updated+=1
+        else:created+=1
+    for client,book in edited.items():
+        if client in defaults:
+            for key,row in book.items():row['default']=key==defaults[client]
+        delivery_address.save_book(s,c,dict(client=client,rev=books.get(client,{}).get('rev',0),rows=list(book.values())))
+    return created,updated,skipped
+
+
+def finish(c,s,p,kind,token,created,updated,skipped):
+    c.execute('insert into import_history(stamp,kind,file_name,created,updated,skipped,errors) values(?,?,?,?,?,?,?)',
+              (datetime.now().isoformat(timespec='minutes'),kind,s.txt(p,'name',180),created,updated,skipped,0))
+    c.execute('delete from import_batches where token=?',(token,))
+    return {'created':created,'updated':updated,'skipped':skipped,'errors':0}
+
+
 def apply(s,c,p):
     token=s.txt(p,'token',80);batch=c.execute('select * from import_batches where token=?',(token,)).fetchone()
     if not batch:raise s.Bad('Предпросмотр устарел. Загрузите файл заново.')
@@ -180,6 +267,10 @@ def apply(s,c,p):
     if 'name' not in clean:raise s.Bad('Сопоставьте колонку «Наименование».')
     if len(set(clean.values()))!=len(clean):raise s.Bad('Одна колонка файла не может заполнять несколько полей.')
     update_only=p.get('update_only') is True
+    if kind=='addresses':
+        if not set(clean)&{'client_code','client_name'} or match!='auto' and match not in clean:
+            raise s.Bad('Сопоставьте колонку поиска контрагента.')
+        return finish(c,s,p,kind,token,*apply_addresses(s,c,rows,clean,match,duplicates,update_only))
     def value(row,key,limit=450):return row[clean[key]].strip()[:limit] if key in clean else ''
     keys=[]
     for row in rows:
@@ -248,7 +339,4 @@ def apply(s,c,p):
                 c.execute('insert into client_requisites(id,body) values(?,?) on conflict(id) do update set body=excluded.body',(ident,s.dump(req)))
         except s.Bad as ex:errors+=1;details.append([i+2,str(ex)])
     if errors:raise s.Bad('Импорт не выполнен. Исправьте ошибки: '+ '; '.join('строка '+str(a)+': '+b for a,b in details[:8]))
-    c.execute('insert into import_history(stamp,kind,file_name,created,updated,skipped,errors) values(?,?,?,?,?,?,?)',
-              (datetime.now().isoformat(timespec='minutes'),kind,s.txt(p,'name',180),created,updated,skipped,errors))
-    c.execute('delete from import_batches where token=?',(token,))
-    return {'created':created,'updated':updated,'skipped':skipped,'errors':errors}
+    return finish(c,s,p,kind,token,created,updated,skipped)
