@@ -68,6 +68,13 @@ PARTY_FIELDS=[
  ('agent.director','director','Руководитель'),('agent.contact.phones','phone','Телефон'),
  ('agent.contact.email','email','Электронная почта'),('agent.code','code','Код'),
 ]
+SHIPMENT_TRANSPORT=[
+ ('o.extension.carrier.requisite.agent.name','carrier_name','Наименование перевозчика'),
+ ('o.extension.transportFacility','vehicle','Транспортное средство'),
+ ('o.extension.carNumber','vehicle_number','Регистрационный знак автомобиля'),
+ ('o.extension.loadName','cargo_name','Наименование груза'),
+ ('o.extension.consignorIndication','shipper_instructions','Указания грузоотправителя'),
+]
 
 def standard(kind):
     fixed=list(DOC);line=[]
@@ -86,6 +93,10 @@ def standard(kind):
                   ('(o.sum.sum - o.tail.payedSum) / 100','MS.Unpaid','Осталось оплатить')]
     if kind in ('payment','outgoing'):
         fixed.append(('o.incomingNumber','ВходящийНомер','Номер платёжного документа'))
+    if kind=='shipment':
+        fixed += [(expr,'MS.Transport.'+field,label) for expr,field,label in SHIPMENT_TRANSPORT]
+        fixed += [('o.extension.consignee.requisite.agent.name','MS.Consignee','Название грузополучателя'),
+                  ('o.extension.goodPackQuantity','MS.Packages','Всего мест по товарным позициям')]
     if kind in ('order','purchase','invoice','supplier_invoice','shipment','supplier_return','writeoff','transfer','receipt','accept','return'):
         side='target' if kind in ('purchase','supplier_invoice','receipt','accept','return') else 'source'
         fixed.append(('o.'+side+'Store.name','Склад','Склад документа'))
@@ -233,6 +244,12 @@ def extra_values(s,c,d,parties,tax):
         is_org=(side=='target') if d['kind']=='order' else (side=='source')
         party=dict(parties['org'],name=d['organization']) if is_org else parties['payer']
         for field in PARTY_FIELDS:fixed['MS.Party.'+side+'.'+field[1]]=party.get(field[1],'')
+    if d['kind']=='shipment':
+        transport=d.get('transport',{})
+        fixed.update({'MS.Transport.'+field:transport.get(field,'') for _,field,_ in SHIPMENT_TRANSPORT})
+        fixed['MS.Consignee']=parties.get('consignee',{}).get('name','')
+        packages=transport_print.totals(d)['packages']
+        fixed['MS.Packages']='' if packages is None else packages
     fixed.update(custom_export(c,d))
     return fixed
 

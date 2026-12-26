@@ -9,7 +9,7 @@ from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 import json,os,shutil,subprocess,sys
 import fitz
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from playwright.sync_api import sync_playwright,expect
 import transport_print as transport
 
@@ -41,6 +41,8 @@ def run(folder):
         initial=[dict(product=p,qty='1.25',price='123.45',discount='7.5',package='Ящик',
                       packages='2',gross_mass='3.125',net_mass='2.5') for p in products]
         data=dict(carrier='Демо перевозчик, ИНН 0000000000',driver='Демо водитель',vehicle='Учебный автомобиль',
+                  carrier_name='Демо перевозчик',vehicle_number='ДЕМО 001',cargo_name='Партия ДЕМО',
+                  shipper_instructions='=ДЕМО указания',
                   trailer='Демо прицеп',driver_license='УЧЕБНОЕ',travel_sheet='ДЕМО-ПЛ',carriage_type='Демо перевозка',
                   request_no='ДЕМО-ЗАЯВКА',request_date='2026-12-01',
                   load_address='Пункт погрузки, учебный адрес\nВъезд ДЕМО',unload_address='Пункт разгрузки, учебный адрес',
@@ -109,6 +111,7 @@ def run(folder):
         assert 'Демо получатель, Учебный адрес получателя' in vals and 'ИНН 0000000000' in ' '.join(map(str,vals))
         assert '02.12.2026 10:15' in vals and '03.12.2026 10:00' in vals
         assert 'ТН-ДЕМО / 01.12.2026' in vals and 'Демо перевозчик, ИНН 0000000000' in vals
+        assert all(data[key] in vals for key in ('carrier_name','vehicle_number','cargo_name','shipper_instructions'))
         assert next(r[3] for r in rows if isinstance(r[0],str) and r[0].startswith('Стоимость перевозки'))==345.67
         assert '=ДЕМО безопасный текст' in vals
         _,rows,vals=check(one)
@@ -134,6 +137,35 @@ def run(folder):
             assert all(x.data_type!='f' for row in ws for x in row)
             assert len([r for r in ws.values if isinstance(r[0],int)])==len(d['items'])
             if d==ship:assert 345.67 in vals and 'Демо перевозчик, ИНН 0000000000' in vals
+        formulas={
+            'carrier.requisite.agent.name':data['carrier_name'],
+            'transportFacility':data['vehicle'],
+            'carNumber':data['vehicle_number'],
+            'loadName':data['cargo_name'],
+            'consignorIndication':data['shipper_instructions'],
+            'consignee.requisite.agent.name':'Демо получатель',
+            'goodPackQuantity':4,
+        }
+        wb=Workbook()
+        tags=api('data')['layoutInfo']['tags']
+        for i,key in enumerate(formulas,1):
+            tag='${o.extension.'+key+'}'
+            assert tag in {f['tag'] for f in tags['shipment']['fixed']}
+            assert tag not in {f['tag'] for f in tags['order']['fixed']}
+            wb.active.cell(i,1,tag)
+        wb.active['B1']='${o.extension.consignorIndication} / ${o.extension.goodPackQuantity}'
+        buf=BytesIO();wb.save(buf)
+        payload=dict(title='Формулы перевозки',file=b64encode(buf.getvalue()).decode())
+        bad('layouts',dict(payload,kind='order'))
+        alias_id=api('layouts',dict(payload,kind='shipment'))['id']
+        def custom(d):
+            return sheet(api(f"docs/{d['id']}/layout-{alias_id}"))
+        rendered=custom(ship)
+        assert [x.value for x in rendered['A']]==list(formulas.values())
+        assert rendered['A5'].data_type=='s' and rendered['B1'].value=='=ДЕМО указания / 4'
+        assert custom(one)['A7'].value==0
+        assert custom(partial)['A7'].value in ('',None)
+        assert custom(partial)['A1'].value in ('',None)
         cfg=api(f"docs/{ship['id']}/packet")
         def choice(form,copies=1):
             item=next(f for doc in cfg['documents'] if doc['id']==ship['id'] for f in doc['forms'] if f['form']==form)
@@ -189,6 +221,7 @@ def run(folder):
             expect(details.locator('[data-transport=actual_load]')).to_have_value(data['actual_load'])
             details.locator('[data-transport=freight]').fill('456,78')
             details.locator('[data-transport=driver]').fill('Демо новый водитель')
+            details.locator('[data-transport=vehicle_number]').fill('ДЕМО 002')
             def menu(name,link=False):
                 if not p.locator('details[open] summary').filter(has_text='Печать').count():
                     p.locator('summary').filter(has_text='Печать').click()
@@ -200,6 +233,7 @@ def run(folder):
             expect(p.locator("[data-transport=freight]")).to_have_value("456.78")
             current=doc(ship);assert current['transport']['driver']=='Демо новый водитель'
             assert current['transport']['freight']=='456.78'
+            assert custom(current)['A3'].value=='ДЕМО 002'
             bad('packet-print',body)
             p.evaluate("window.print=()=>document.body.dataset.printed='yes'")
             menu(title+' · Печать')
